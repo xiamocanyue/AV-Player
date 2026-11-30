@@ -1,10 +1,4 @@
-//
-// Copyright (c) 2024 Yellow. All rights reserved.
-//
-
-#ifndef LEARNAV_PLAYLISTWIDGET_H
-#define LEARNAV_PLAYLISTWIDGET_H
-
+#pragma once
 #include <QListWidget>
 #include <QPushButton>
 #include <QWidget>
@@ -15,10 +9,10 @@
 class PlaylistWidget : public QWidget {
     Q_OBJECT
 public:
-    explicit PlaylistWidget(QWidget* parent = nullptr);
+    explicit PlaylistWidget(QWidget *parent = nullptr);
 
-    void setPlaylist(std::shared_ptr<av::MediaPlaylist> playlist);
-    int  currentIndex() const;
+    void setPlaylist(std::shared_ptr<AV::MediaPlaylist> playlist);
+    int currentIndex() const;
     void setCurrentIndex(int index);
 
 signals:
@@ -37,14 +31,12 @@ private slots:
 private:
     void refresh();
 
-    QListWidget*                          m_list{nullptr};
-    QPushButton*                          m_btnAddFiles{nullptr};
-    QPushButton*                          m_btnAddFolder{nullptr};
-    QPushButton*                          m_btnRemove{nullptr};
-    QPushButton*                          m_btnUp{nullptr};
-    QPushButton*                          m_btnDown{nullptr};
-    QPushButton*                          m_btnPlay{nullptr};
-    std::shared_ptr<av::MediaPlaylist>    m_playlist;
+    QListWidget *list_widget_{nullptr};
+    QPushButton *add_file_btn_{nullptr};
+    QPushButton *add_folder_btn_{nullptr};
+    QPushButton *remove_btn_{nullptr};
+    QPushButton *up_btn_{nullptr};
+    QPushButton *down_btn_{nullptr};
+    QPushButton *play_btn_{nullptr};
+    std::shared_ptr<AV::MediaPlaylist> playlist_ptr_;
 };
-
-#endif  // LEARNAV_PLAYLISTWIDGET_H

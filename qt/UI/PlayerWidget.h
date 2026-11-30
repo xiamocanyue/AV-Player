@@ -1,31 +1,23 @@
-//
-// Copyright (c) 2024 Yellow. All rights reserved.
-//
-
-#ifndef LEARNAV_PLAYERWIDGET_H
-#define LEARNAV_PLAYERWIDGET_H
-
+#pragma once
 #include <QLabel>
 #include <QPushButton>
 #include <QWidget>
 #include <memory>
 
-namespace av {
+namespace AV {
 class OpenGLView;
-struct IPlayer;
-}  // namespace av
+struct Player;
+} // namespace AV
 
 class PlayerWidget final : public QWidget {
     Q_OBJECT
 public:
-    explicit PlayerWidget(QWidget *parent, std::shared_ptr<av::IPlayer> player);
+    explicit PlayerWidget(QWidget *parent, std::shared_ptr<AV::Player> player);
     ~PlayerWidget() override;
 
-    av::OpenGLView *openGLView() const { return m_openGLView; }
+    AV::OpenGLView *openGLView() const { return open_gl_view_; }
 
 private:
-    av::OpenGLView *m_openGLView{nullptr};
-    std::shared_ptr<av::IPlayer> m_player;
+    AV::OpenGLView *open_gl_view_{nullptr};
+    std::shared_ptr<AV::Player> player_ptr_;
 };
-
-#endif  // LEARNAV_PLAYERWIDGET_H

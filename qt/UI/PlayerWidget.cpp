@@ -1,23 +1,21 @@
-//
-// Copyright (c) 2024 Yellow. All rights reserved.
-//
-
 #include "PlayerWidget.h"
 
 #include <QVBoxLayout>
 
-#include "IPlayer.h"
 #include "OpenGLView.h"
+#include "Player.h"
 
-PlayerWidget::PlayerWidget(QWidget *parent, std::shared_ptr<av::IPlayer> player) : QWidget(parent), m_player(player) {
-    m_openGLView = new av::OpenGLView(this);
-    if (m_player) m_player->AttachDisplayView(m_openGLView->GetVideoDisplayView());
+PlayerWidget::PlayerWidget(QWidget *parent, std::shared_ptr<AV::Player> player) : QWidget(parent), player_ptr_(player) {
+    open_gl_view_ = new AV::OpenGLView(this);
+    if (player_ptr_)
+        player_ptr_->AttachDisplayView(open_gl_view_->GetVideoDisplayView());
 
     auto *vbox = new QVBoxLayout(this);
     vbox->setContentsMargins(0, 0, 0, 0);
-    vbox->addWidget(m_openGLView);
+    vbox->addWidget(open_gl_view_);
 }
 
 PlayerWidget::~PlayerWidget() {
-    if (m_player && m_openGLView) m_player->DetachDisplayView(m_openGLView->GetVideoDisplayView());
+    if (player_ptr_ && open_gl_view_)
+        player_ptr_->DetachDisplayView(open_gl_view_->GetVideoDisplayView());
 }

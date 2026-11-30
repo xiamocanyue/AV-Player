@@ -1,2 +1,20 @@
-# Third-party dependencies are intentionally not tracked
-/3rdparty/
+# Build outputs
+build/
+build-clangd/
+out/
+
+# Third-party dependencies & large model packs
+3rdparty/
+resource/pack/
+
+# IDE & Editor configs
+.vs/
+.vscode/
+
+# Local planning / debug / log files
+codexPlan.md
+GeminiPlan.md
+GeminiWork.md
+Resolve.md
+aqtinstall.log
+playlist.xml

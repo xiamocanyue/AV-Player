@@ -1,0 +1,50 @@
+CompileFlags:
+  CompilationDatabase: build-clangd
+  Add:
+    - -std:c++17
+    - /Zc:__cplusplus
+    - /permissive-
+    - /EHsc
+    - /utf-8
+    - -D_WIN32
+    - -DWIN32
+    - -DUNICODE
+    - -D_UNICODE
+    - -DQT_CORE_LIB
+    - -DQT_GUI_LIB
+    - -DQT_WIDGETS_LIB
+    - -DQT_OPENGL_LIB
+    - -DQT_OPENGLWIDGETS_LIB
+    - -ID:/QT6/6.12.0/msvc2022_64/include
+    - -ID:/QT6/6.12.0/msvc2022_64/include/QtCore
+    - -ID:/QT6/6.12.0/msvc2022_64/include/QtGui
+    - -ID:/QT6/6.12.0/msvc2022_64/include/QtOpenGL
+    - -ID:/QT6/6.12.0/msvc2022_64/include/QtOpenGLWidgets
+    - -ID:/QT6/6.12.0/msvc2022_64/include/QtWidgets
+    - -ID:/QT6/6.12.0/msvc2022_64/include/QtPdf
+    - -Id:/AAAavplayer/video play/qt
+    - -Id:/AAAavplayer/video play/qt/UI
+    - -Id:/AAAavplayer/video play/LearnAV/include
+    - -Id:/AAAavplayer/video play/LearnAV/qt
+    - -Id:/AAAavplayer/video play/LearnAV/src
+    - -Id:/AAAavplayer/video play/LearnAV/qt
+    - -Id:/AAAavplayer/video play/3rdparty/full_deploy/host/ffmpeg/4.4.4/Release/x86_64/include
+    - -Id:/AAAavplayer/video play/3rdparty/full_deploy/host/glm/cci.20230113/include
+    - -Id:/AAAavplayer/video play/3rdparty/full_deploy/host/stb/cci.20240531/include
+    - -Id:/AAAavplayer/video play/3rdparty/glad/include
+    - -Id:/AAAavplayer/video play/3rdparty/InspireFace-x86_64/include
+
+Diagnostics:
+  UnusedIncludes: None
+
+InlayHints:
+  Enabled: Yes
+  ParameterNames: Yes
+  DeducedTypes: Yes
+
+---
+If:
+  PathMatch: .*\.(h|hpp|cpp|cc|cxx)$
+CompileFlags:
+  Add:
+    - /TP

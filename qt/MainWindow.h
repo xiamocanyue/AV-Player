@@ -1,10 +1,4 @@
-//
-// Copyright (c) 2024 Yellow. All rights reserved.
-//
-
-#ifndef LEARNAV_MAINWINDOW_H
-#define LEARNAV_MAINWINDOW_H
-
+#pragma once
 #ifdef _WIN32
 #include <glad/glad.h>
 #endif
@@ -15,7 +9,7 @@
 #include <QSlider>
 #include <QSplitter>
 
-#include "IPlayer.h"
+#include "Player.h"
 #include "Media/MediaController.h"
 #include "Media/MediaPlaylist.h"
 #include "UI/ControllerWidget.h"
@@ -43,16 +37,14 @@ private slots:
     void onPlaylistChanged();
 
 private:
-    PlayerWidget     *m_playerWidget{nullptr};
-    QSlider          *m_progressSlider{nullptr};
-    ControllerWidget *m_controllerWidget{nullptr};
-    PlaylistWidget   *m_playlistWidget{nullptr};
+    PlayerWidget *player_widget_{nullptr};
+    QSlider *progress_slider_{nullptr};
+    ControllerWidget *controller_widget_{nullptr};
+    PlaylistWidget *play_list_widget_{nullptr};
 
-    std::shared_ptr<av::IPlayer>        m_player;
-    std::shared_ptr<av::MediaPlaylist>  m_playlist;
-    std::shared_ptr<av::MediaController> m_controller;
+    std::shared_ptr<AV::Player> player_ptr_;
+    std::shared_ptr<AV::MediaPlaylist> playlist_ptr_;
+    std::shared_ptr<AV::MediaController> controller_ptr_;
 
-    QString m_playlistXmlPath;
+    QString play_list_xml_path_;
 };
-
-#endif  // LEARNAV_MAINWINDOW_H

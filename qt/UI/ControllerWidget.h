@@ -1,27 +1,22 @@
-//
-// Copyright (c) 2024 Yellow. All rights reserved.
-//
-
-#ifndef LEARNAV_CONTROLLERWIDGET_H
-#define LEARNAV_CONTROLLERWIDGET_H
-
+#pragma once
 #include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QWidget>
+#include <memory>
 
-namespace av {
-struct IPlayer;
+namespace AV {
+struct Player;
 class MediaController;
-}  // namespace av
+} // namespace AV
 
 class ControllerWidget : public QWidget {
     Q_OBJECT
 public:
-    explicit ControllerWidget(QWidget* parent, std::shared_ptr<av::IPlayer> player);
+    explicit ControllerWidget(QWidget *parent, std::shared_ptr<AV::Player> player);
     ~ControllerWidget() override = default;
 
-    void setMediaController(av::MediaController* controller) { m_controller = controller; }
+    void setMediaController(AV::MediaController *controller) { controller_ptr_ = controller; }
 
 private slots:
     void onPlayButtonClicked();
@@ -33,16 +28,14 @@ private slots:
     void onGpuCheckBoxToggled(bool checked);
 
 private:
-    QPushButton* m_buttonPlay{nullptr};
-    QPushButton* m_buttonExport{nullptr};
-    QPushButton* m_buttonVideoFilterFlipVertical{nullptr};
-    QPushButton* m_buttonVideoFilterGray{nullptr};
-    QPushButton* m_buttonVideoFilterInvert{nullptr};
-    QPushButton* m_buttonVideoFilterSticker{nullptr};
-    QCheckBox* m_checkBoxGpu{nullptr};
+    QPushButton *play_btn_{nullptr};
+    QPushButton *export_btn_{nullptr};
+    QPushButton *flip_vertical_filter_btn_{nullptr};
+    QPushButton *gray_filter_btn_{nullptr};
+    QPushButton *invert_filter_btn_{nullptr};
+    QPushButton *sticker_filter_btn_{nullptr};
+    QCheckBox *gpu_check_box_{nullptr};
 
-    std::shared_ptr<av::IPlayer> m_player;
-    av::MediaController*         m_controller{nullptr};
+    std::shared_ptr<AV::Player> player_ptr_;
+    AV::MediaController *controller_ptr_{nullptr};
 };
-
-#endif  // LEARNAV_CONTROLLERWIDGET_H

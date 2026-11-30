@@ -1,7 +1,3 @@
-//
-// Copyright (c) 2024 Yellow. All rights reserved.
-//
-
 #include "MainWindow.h"
 
 #include <QApplication>
@@ -14,14 +10,14 @@
 
 MainWindow::MainWindow() : QWidget() {
     // 创建共享的OpenGL上下文
-    auto sharedContext = std::make_shared<av::GLContext>(QOpenGLContext::globalShareContext());
-    m_player = std::shared_ptr<av::IPlayer>(av::IPlayer::Create(sharedContext));
+    auto sharedContext = std::make_shared<AV::GLContext>(QOpenGLContext::globalShareContext());
+    player_ptr_ = std::shared_ptr<AV::Player>(AV::Player::Create(sharedContext));
 
     // 播放列表（XML 索引）
-    m_playlistXmlPath = QDir::currentPath() + "/playlist.xml";
-    m_playlist = std::make_shared<av::MediaPlaylist>();
+    play_list_xml_path_ = QDir::currentPath() + "/playlist.xml";
+    playlist_ptr_ = std::make_shared<AV::MediaPlaylist>();
     // 启动时从 XML 恢复；若文件不存在则保持空列表，等待用户添加
-    m_playlist->loadFromXml(m_playlistXmlPath);
+    playlist_ptr_->loadFromXml(play_list_xml_path_);
 
     // 设置布局
     auto *vbox = new QVBoxLayout();
@@ -32,40 +28,47 @@ MainWindow::MainWindow() : QWidget() {
     auto *hbox = new QHBoxLayout();
 
     // 播放器主界面
-    m_playerWidget = new PlayerWidget(this, m_player);
-    hbox->addWidget(m_playerWidget, 4);
+    player_widget_ = new PlayerWidget(this, player_ptr_);
+    hbox->addWidget(player_widget_, 4);
 
     // 播放列表面板
-    m_playlistWidget = new PlaylistWidget(this);
-    m_playlistWidget->setPlaylist(m_playlist);
-    hbox->addWidget(m_playlistWidget, 1);
+    play_list_widget_ = new PlaylistWidget(this);
+    play_list_widget_->setPlaylist(playlist_ptr_);
+    hbox->addWidget(play_list_widget_, 1);
 
     vbox->addLayout(hbox, 1);
 
-    // 进度条
-    m_progressSlider = new QSlider(Qt::Horizontal, this);
-    m_progressSlider->setRange(0, 1000);
-    m_progressSlider->setValue(0);
-    connect(m_progressSlider, &QSlider::sliderMoved, this, &MainWindow::onSliderMoved);
-    vbox->addWidget(m_progressSlider);
+    // 进度条：松开滑块时执行 seek，避免拖动过程中高频 seek 且防止进度更新抢夺滑块
+    progress_slider_ = new QSlider(Qt::Horizontal, this);
+    progress_slider_->setRange(0, 1000);
+    progress_slider_->setValue(0);
+    connect(progress_slider_, &QSlider::sliderReleased, this, [this]() {
+        onSliderMoved(progress_slider_->value());
+    });
+    connect(progress_slider_, &QSlider::actionTriggered, this, [this](int action) {
+        if (action == QAbstractSlider::SliderPageStepAdd || action == QAbstractSlider::SliderPageStepSub) {
+            onSliderMoved(progress_slider_->sliderPosition());
+        }
+    });
+    vbox->addWidget(progress_slider_);
 
     // 播放控件
-    m_controllerWidget = new ControllerWidget(this, m_player);
-    vbox->addWidget(m_controllerWidget);
+    controller_widget_ = new ControllerWidget(this, player_ptr_);
+    vbox->addWidget(controller_widget_);
 
     // 媒体播放调度器：统一编排视频 / 图片 / PDF
-    m_controller = std::make_shared<av::MediaController>(
-        m_player, m_playerWidget->openGLView()->GetVideoDisplayView(), m_playerWidget->openGLView(), this);
-    m_controller->setPlaylist(m_playlist);
-    m_controllerWidget->setMediaController(m_controller.get());
+    controller_ptr_ = std::make_shared<AV::MediaController>(
+        player_ptr_, player_widget_->openGLView()->GetVideoDisplayView(), player_widget_->openGLView(), this);
+    controller_ptr_->setPlaylist(playlist_ptr_);
+    controller_widget_->setMediaController(controller_ptr_.get());
 
-    connect(m_playlistWidget, &PlaylistWidget::playRequested, this, &MainWindow::onPlaylistPlayRequested);
-    connect(m_controller.get(), &av::MediaController::currentItemChanged, this, &MainWindow::onControllerCurrentChanged);
-    connect(m_controller.get(), &av::MediaController::progressChanged, this, &MainWindow::onControllerProgress);
-    connect(m_controller.get(), &av::MediaController::playlistFinished, this, [this]() {
-        m_controllerWidget->findChild<QPushButton*>()->setText(QStringLiteral("播放"));
-    });
-    connect(m_playlist.get(), &av::MediaPlaylist::changed, this, &MainWindow::onPlaylistChanged);
+    connect(play_list_widget_, &PlaylistWidget::playRequested, this, &MainWindow::onPlaylistPlayRequested);
+    connect(controller_ptr_.get(), &AV::MediaController::currentItemChanged, this,
+            &MainWindow::onControllerCurrentChanged);
+    connect(controller_ptr_.get(), &AV::MediaController::progressChanged, this, &MainWindow::onControllerProgress);
+    connect(controller_ptr_.get(), &AV::MediaController::playlistFinished, this,
+            [this]() { controller_widget_->findChild<QPushButton *>()->setText(QStringLiteral("播放")); });
+    connect(playlist_ptr_.get(), &AV::MediaPlaylist::changed, this, &MainWindow::onPlaylistChanged);
 
     // 启动后自动播放第一个条目，便于验证视频/图片/PDF 切换
     QTimer::singleShot(1200, this, [this]() { onPlaylistPlayRequested(0); });
@@ -76,7 +79,8 @@ MainWindow::MainWindow() : QWidget() {
 
 MainWindow::~MainWindow() {
     // 退出前持久化播放列表索引
-    if (m_playlist) m_playlist->saveToXml(m_playlistXmlPath);
+    if (playlist_ptr_)
+        playlist_ptr_->saveToXml(play_list_xml_path_);
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event) { QWidget::resizeEvent(event); }
@@ -95,34 +99,37 @@ void MainWindow::mouseDoubleClickEvent(QMouseEvent *event) {
 
 void MainWindow::onSliderMoved(int value) {
     // 仅视频支持 seek；图片/PDF 的进度由定时器驱动，不可拖动
-    if (m_controller && m_playlist) {
-        int idx = m_controller->currentIndex();
-        if (idx >= 0 && m_playlist->at(idx).type == av::MediaType::kVideo) {
-            m_player->SeekTo(static_cast<float>(value) / 1000);
+    if (controller_ptr_ && playlist_ptr_) {
+        int idx = controller_ptr_->currentIndex();
+        if (idx >= 0 && playlist_ptr_->at(idx).type == AV::MediaType::kVideo) {
+            player_ptr_->SeekTo(static_cast<float>(value) / 1000);
         }
     }
 }
 
 void MainWindow::onPlaylistPlayRequested(int index) {
-    if (m_controller) {
-        m_controller->play(index);
-        m_controllerWidget->findChild<QPushButton*>()->setText(QStringLiteral("停止"));
+    if (controller_ptr_) {
+        controller_ptr_->play(index);
+        controller_widget_->findChild<QPushButton *>()->setText(QStringLiteral("停止"));
     }
 }
 
 void MainWindow::onControllerCurrentChanged(int index) {
-    if (m_playlistWidget) m_playlistWidget->setCurrentIndex(index);
+    if (play_list_widget_)
+        play_list_widget_->setCurrentIndex(index);
 }
 
 void MainWindow::onControllerProgress(float current, float total) {
+    if (progress_slider_->isSliderDown()) return;
     if (total > 0.0f) {
-        m_progressSlider->setValue(static_cast<int>(current / total * 1000));
+        progress_slider_->setValue(static_cast<int>(current / total * 1000));
     } else {
-        m_progressSlider->setValue(0);
+        progress_slider_->setValue(0);
     }
 }
 
 void MainWindow::onPlaylistChanged() {
     // 列表变化时自动保存 XML 索引，支持目录重建后恢复
-    if (m_playlist) m_playlist->saveToXml(m_playlistXmlPath);
+    if (playlist_ptr_)
+        playlist_ptr_->saveToXml(play_list_xml_path_);
 }
