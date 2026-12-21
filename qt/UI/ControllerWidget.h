@@ -1,9 +1,11 @@
 #pragma once
+#include "VideoFilter.h"
 #include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QWidget>
 #include <memory>
+#include <qslider.h>
 
 namespace AV {
 struct Player;
@@ -26,6 +28,7 @@ private slots:
     void onVideoFilterInvertButtonClicked();
     void onVideoFilterStickerButtonClicked();
     void onGpuCheckBoxToggled(bool checked);
+    void onBrightnessChanged(int);
 
 private:
     QPushButton *play_btn_{nullptr};
@@ -35,7 +38,9 @@ private:
     QPushButton *invert_filter_btn_{nullptr};
     QPushButton *sticker_filter_btn_{nullptr};
     QCheckBox *gpu_check_box_{nullptr};
+    QSlider *bright_slider_{nullptr};
 
     std::shared_ptr<AV::Player> player_ptr_;
     AV::MediaController *controller_ptr_{nullptr};
+    std::shared_ptr<AV::VideoFilter> bright_filter_;
 };

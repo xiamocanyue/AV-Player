@@ -8,6 +8,7 @@
 
 #include "Media/MediaController.h"
 #include "Player.h"
+#include "VideoFilter.h"
 
 ControllerWidget::ControllerWidget(QWidget *parent, std::shared_ptr<AV::Player> player)
     : QWidget(parent), player_ptr_(player) {
@@ -23,6 +24,13 @@ ControllerWidget::ControllerWidget(QWidget *parent, std::shared_ptr<AV::Player> 
     flip_vertical_filter_btn_ = new QPushButton("添加垂直翻转滤镜", this);
     connect(flip_vertical_filter_btn_, &QPushButton::clicked, this,
             &ControllerWidget::onVideoFilterFlipVerticalButtonClicked);
+
+    // 亮度调节slid
+    bright_slider_ = new QSlider(Qt::Horizontal, this);
+    bright_slider_->setRange(-100, 100);
+    bright_slider_->setValue(0);
+
+    connect(bright_slider_, &QSlider::valueChanged, this, &ControllerWidget::onBrightnessChanged);
 
     // 初始化视频滤镜按钮 - 灰度
     gray_filter_btn_ = new QPushButton("添加黑白滤镜", this);
@@ -51,7 +59,20 @@ ControllerWidget::ControllerWidget(QWidget *parent, std::shared_ptr<AV::Player> 
     layout->addWidget(invert_filter_btn_);
     layout->addWidget(sticker_filter_btn_);
     layout->addWidget(gpu_check_box_);
+    layout->addWidget(bright_slider_);
     setLayout(layout);
+}
+
+void ControllerWidget::onBrightnessChanged(int num) {
+    if (!player_ptr_)
+        return;
+    float brightness = static_cast<float>(num) / 100.0f;
+    if (!bright_filter_) {
+        bright_filter_ = player_ptr_->AddVideoFilter(AV::VideoFilterType::kBrightness);
+    }
+    if (bright_filter_) {
+        bright_filter_->SetFloat("Brightness", brightness);
+    }
 }
 
 void ControllerWidget::onPlayButtonClicked() {

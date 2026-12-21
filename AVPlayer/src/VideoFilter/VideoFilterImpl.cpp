@@ -1,3 +1,5 @@
+#include "BrightnessFilter.h"
+#include "VideoFilter.h"
 #ifdef _WIN32
 #include <glad/glad.h>
 #endif
@@ -17,7 +19,7 @@
 
 namespace AV {
 
-static const char* kVideoFilterImplTag = "VideoFilterImplImpl";
+static const char *kVideoFilterImplTag = "VideoFilterImplImpl";
 
 VideoFilterImpl::~VideoFilterImpl() {
     if (shader_program_) {
@@ -34,43 +36,40 @@ VideoFilterImpl::~VideoFilterImpl() {
     }
 }
 
-void VideoFilterImpl::SetFloat(const std::string& name, float value) { float_value_[name] = value; }
+void VideoFilterImpl::SetFloat(const std::string &name, float value) { float_value_[name] = value; }
 
-float VideoFilterImpl::GetFloat(const std::string& name) { return float_value_[name]; }
+float VideoFilterImpl::GetFloat(const std::string &name) { return float_value_[name]; }
 
-void VideoFilterImpl::SetInt(const std::string& name, int value) { int_value_[name] = value; }
+void VideoFilterImpl::SetInt(const std::string &name, int value) { int_value_[name] = value; }
 
-int VideoFilterImpl::GetInt(const std::string& name) { return int_value_[name]; }
+int VideoFilterImpl::GetInt(const std::string &name) { return int_value_[name]; }
 
-void VideoFilterImpl::SetString(const std::string& name, const std::string& value) { string_value_[name] = value; }
+void VideoFilterImpl::SetString(const std::string &name, const std::string &value) { string_value_[name] = value; }
 
-std::string VideoFilterImpl::GetString(const std::string& name) { return string_value_[name]; }    
+std::string VideoFilterImpl::GetString(const std::string &name) { return string_value_[name]; }
 
 bool VideoFilterImpl::Render(std::shared_ptr<VideoFrameData> frame, unsigned int outputTexture) {
-    if (!PreRender(frame, outputTexture)) return false;
-    if (!MainRender(frame, outputTexture)) return false;
+    if (!PreRender(frame, outputTexture))
+        return false;
+    if (!MainRender(frame, outputTexture))
+        return false;
     return EndRender();
 }
 
 void VideoFilterImpl::Initialize() {
-    if (is_initialize_) return;
+    if (is_initialize_)
+        return;
     is_initialize_ = true;
     // Compile and link shaders
-    shader_program_ =
-        GLUtils::CompileAndLinkProgram(filter_description_.vertex_shader_source, filter_description_.fragment_shader_source);
-    if (!shader_program_) {
-        LOGE(kVideoFilterImplTag, "Shader program failed to compile/link");
-        is_initialize_ = false;
-        return;
-    }
+    shader_program_ = GLUtils::CompileAndLinkProgram(filter_description_.vertex_shader_source,
+                                                     filter_description_.fragment_shader_source);
 
-    // Define a quad for rendering
     float vertices[] = {
         // Positions    // Texture Coords
-        -1.0f, 1.0f,  0.0f, 1.0f,  // Top-left
-        -1.0f, -1.0f, 0.0f, 0.0f,  // Bottom-left
-        1.0f,  -1.0f, 1.0f, 0.0f,  // Bottom-right
-        1.0f,  1.0f,  1.0f, 1.0f   // Top-right
+        -1.0f, 1.0f,  0.0f, 1.0f, // Top-left
+        -1.0f, -1.0f, 0.0f, 0.0f, // Bottom-left
+        1.0f,  -1.0f, 1.0f, 0.0f, // Bottom-right
+        1.0f,  1.0f,  1.0f, 1.0f  // Top-right
     };
 
     // Setup VAO and VBO
@@ -83,11 +82,11 @@ void VideoFilterImpl::Initialize() {
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
 
     // Position attribute
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
     glEnableVertexAttribArray(0);
 
     // Texture coord attribute
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void *>(2 * sizeof(float)));
     glEnableVertexAttribArray(1);
 
     glBindVertexArray(0);
@@ -97,22 +96,13 @@ void VideoFilterImpl::Initialize() {
 
 bool VideoFilterImpl::PreRender(std::shared_ptr<VideoFrameData> frame, unsigned int outputTexture) {
     Initialize();
-    if (!is_initialize_) return false;
-
-    if (outputTexture == 0) {
-        LOGE(kVideoFilterImplTag, "ERROR::FRAMEBUFFER::outputTexture is 0, cannot attach.");
-        return false;
-    }
 
     // Bind FBO and attach output texture
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outputTexture, 0);
 
     // Check if FBO is complete
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
-        LOGE(kVideoFilterImplTag, "ERROR::FRAMEBUFFER::Framebuffer not complete, status=0x%x", static_cast<unsigned>(status));
-        return false;
-    }
+
     glViewport(0, 0, frame->width, frame->height);
     glClearColor(0.0, 0.0, 0.0, 0.0);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -125,15 +115,7 @@ bool VideoFilterImpl::MainRender(std::shared_ptr<VideoFrameData> frame, unsigned
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, frame->texture_id);
     int loc = utexture_location_;
-    if (loc == -1) {
-        loc = glGetUniformLocation(shader_program_, "u_texture");
-        if (loc != -1) utexture_location_ = loc;
-    }
-    if (loc == -1) {
-        LOGE(kVideoFilterImplTag, "ERROR: uniform 'u_texture' not found or inactive!");
-    } else {
-        glUniform1i(loc, 0);
-    }
+
     // Render quad
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
@@ -148,29 +130,30 @@ bool VideoFilterImpl::EndRender() {
     return true;
 }
 
+int VideoFilterImpl::GetUniformLocation(const std::string &name) {
+    auto [it, inserted] =
+        uniform_location_cache_.try_emplace(name, glGetUniformLocation(shader_program_, name.c_str()));
 
-int VideoFilterImpl::GetUniformLocation(const std::string& name) {
-    auto [it, inserted] = uniform_location_cache_.try_emplace(name, glGetUniformLocation(shader_program_, name.c_str()));
-    if (it->second == -1) LOGW(kVideoFilterImplTag, "Warning: uniform '%s' doesn't exist!", name.c_str());
     return it->second;
 }
 
-VideoFilterImpl* VideoFilterImpl::Create(VideoFilterType type) {
+VideoFilterImpl *VideoFilterImpl::Create(VideoFilterType type) {
     switch (type) {
-        case VideoFilterType::kFlipVertical:
-            return new FlipVerticalFilter();
-        case VideoFilterType::kGray:
-            return new GrayFilter();
-        case VideoFilterType::kInvert:
-            return new InvertFilter();
-        case VideoFilterType::kSticker:
-            return new StickerFilter();
-        default:
-            break;
+    case VideoFilterType::kFlipVertical:
+        return new FlipVerticalFilter();
+    case VideoFilterType::kGray:
+        return new GrayFilter();
+    case VideoFilterType::kInvert:
+        return new InvertFilter();
+    case VideoFilterType::kSticker:
+        return new StickerFilter();
+    case VideoFilterType::kBrightness:
+        return new BrightnessFilter();
+    default:
+        break;
     }
 
     return nullptr;
 }
 
-
-};
+}; // namespace AV

@@ -1,4 +1,5 @@
 #pragma once
+#include <qslider.h>
 #ifdef _WIN32
 #include <glad/glad.h>
 #endif
@@ -9,9 +10,9 @@
 #include <QSlider>
 #include <QSplitter>
 
-#include "Player.h"
 #include "Media/MediaController.h"
 #include "Media/MediaPlaylist.h"
+#include "Player.h"
 #include "UI/ControllerWidget.h"
 #include "UI/PlayerWidget.h"
 #include "UI/PlaylistWidget.h"

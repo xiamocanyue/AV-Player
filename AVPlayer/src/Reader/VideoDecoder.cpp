@@ -20,7 +20,7 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
-static const char* kVideoDecoderTag = "VideoDecoder";
+static const char *kVideoDecoderTag = "VideoDecoder";
 
 namespace AV {
 
@@ -28,8 +28,8 @@ struct VideoDecoder::Impl {
     Impl();
     ~Impl();
 
-    void SetListener(Listener* listener);
-    void SetStream(struct AVStream* stream);
+    void SetListener(Listener *listener);
+    void SetStream(struct AVStream *stream);
     void Decode(std::shared_ptr<AVPacketData> packet);
     void Start();
     void Pause();
@@ -48,19 +48,19 @@ private:
     void ReleaseVideoPipelineResource();
     void CleanupContext();
     // 数据回调
-    VideoDecoder::Listener* listener_ptr_{nullptr};
+    VideoDecoder::Listener *listener_ptr_{nullptr};
     std::recursive_mutex listener_mutex_;
 
     // 解码 & 缩放
     std::mutex codec_context_mutex_;
-    AVCodecContext* codec_ctx_ptr_{nullptr};  // 解码器上下文
-    AVBufferRef* gpu_ctx_ptr_{nullptr};      // CUDA 硬件设备上下文（GPU 解码时创建）
-    SwsContext* sws_ctx_ptr{nullptr};        // 缩放上下文（仅 CPU 路径使用）
+    AVCodecContext *codec_ctx_ptr_{nullptr}; // 解码器上下文
+    AVBufferRef *gpu_ctx_ptr_{nullptr};      // CUDA 硬件设备上下文（GPU 解码时创建）
+    SwsContext *sws_ctx_ptr{nullptr};        // 缩放上下文（仅 CPU 路径使用）
     AVRational time_base_{AVRational{1, 1}};
-    bool is_use_gpu_{false};                     // 是否使用 GPU 解码（默认 false）
-    bool is_gpu_decoder_{false};               // 实际使用的是否为 GPU 解码器
+    bool is_use_gpu_{false};     // 是否使用 GPU 解码（默认 false）
+    bool is_gpu_decoder_{false}; // 实际使用的是否为 GPU 解码器
 
-    bool OpenCodec(const AVStream* stream, bool useGpu);
+    bool OpenCodec(const AVStream *stream, bool useGpu);
 
     // AVPacket 队列
     std::list<std::shared_ptr<AVPacketData>> packet_queue_;
@@ -87,13 +87,14 @@ VideoDecoder::Impl::~Impl() {
     CleanupContext();
 }
 
-void VideoDecoder::Impl::SetListener(Listener* listener) {
+void VideoDecoder::Impl::SetListener(Listener *listener) {
     std::lock_guard<std::recursive_mutex> lock(listener_mutex_);
     listener_ptr_ = listener;
 }
 
-void VideoDecoder::Impl::SetStream(struct AVStream* stream) {
-    if (!stream) return;
+void VideoDecoder::Impl::SetStream(struct AVStream *stream) {
+    if (!stream)
+        return;
     {
         std::lock_guard<std::mutex> lock(packet_queue_mutex_);
         packet_queue_.clear();
@@ -104,11 +105,12 @@ void VideoDecoder::Impl::SetStream(struct AVStream* stream) {
 
     // GPU 解码仅在开关打开且为 H.264 时启用，其余情况走原有 CPU 软解路径
     const bool useGpu = is_use_gpu_ && stream->codecpar->codec_id == AV_CODEC_ID_H264;
-    if (OpenCodec(stream, useGpu)) time_base_ = stream->time_base;
+    if (OpenCodec(stream, useGpu))
+        time_base_ = stream->time_base;
 }
 
-bool VideoDecoder::Impl::OpenCodec(const AVStream* stream, bool useGpu) {
-    const AVCodec* codec = nullptr;
+bool VideoDecoder::Impl::OpenCodec(const AVStream *stream, bool useGpu) {
+    const AVCodec *codec = nullptr;
     is_gpu_decoder_ = false;
 
     if (useGpu) {
@@ -122,12 +124,15 @@ bool VideoDecoder::Impl::OpenCodec(const AVStream* stream, bool useGpu) {
     }
     if (!codec) {
         codec = avcodec_find_decoder(stream->codecpar->codec_id);
-        if (codec) LOGI(kVideoDecoderTag, "Using CPU decoder: %s", codec->name);
+        if (codec)
+            LOGI(kVideoDecoderTag, "Using CPU decoder: %s", codec->name);
     }
-    if (!codec) return false;
+    if (!codec)
+        return false;
 
     codec_ctx_ptr_ = avcodec_alloc_context3(codec);
-    if (!codec_ctx_ptr_) return false;
+    if (!codec_ctx_ptr_)
+        return false;
 
     if (avcodec_parameters_to_context(codec_ctx_ptr_, stream->codecpar) < 0) {
         avcodec_free_context(&codec_ctx_ptr_);
@@ -144,11 +149,13 @@ bool VideoDecoder::Impl::OpenCodec(const AVStream* stream, bool useGpu) {
             is_gpu_decoder_ = false;
 
             codec = avcodec_find_decoder(stream->codecpar->codec_id);
-            if (!codec) return false;
+            if (!codec)
+                return false;
 
             codec_ctx_ptr_ = avcodec_alloc_context3(codec);
-            if (!codec_ctx_ptr_) return false;
-            
+            if (!codec_ctx_ptr_)
+                return false;
+
             if (avcodec_parameters_to_context(codec_ctx_ptr_, stream->codecpar) < 0) {
                 avcodec_free_context(&codec_ctx_ptr_);
                 return false;
@@ -169,7 +176,8 @@ bool VideoDecoder::Impl::OpenCodec(const AVStream* stream, bool useGpu) {
 }
 
 void VideoDecoder::Impl::Decode(std::shared_ptr<AVPacketData> packet) {
-    if (!packet) return;
+    if (!packet)
+        return;
 
     std::lock_guard<std::mutex> lock(packet_queue_mutex_);
     if (packet->flags & AVFrameFlag::kFlush) {
@@ -198,7 +206,8 @@ void VideoDecoder::Impl::Pause() { is_pause_ = true; }
 void VideoDecoder::Impl::Stop() {
     is_abort_ = true;
     sync_notify_.Notify();
-    if (work_thread_ && work_thread_->joinable()) work_thread_->join();
+    if (work_thread_ && work_thread_->joinable())
+        work_thread_->join();
     work_thread_.reset();
 }
 
@@ -246,17 +255,20 @@ void VideoDecoder::Impl::WorkTask() {
 
 void VideoDecoder::Impl::CheckFlushPacket() {
     std::lock_guard<std::mutex> lock(packet_queue_mutex_);
-    if (packet_queue_.empty()) return;
+    if (packet_queue_.empty())
+        return;
 
     auto packet = packet_queue_.front();
     if (packet->flags & AVFrameFlag::kFlush) {
         packet_queue_.pop_front();
-        if (codec_ctx_ptr_) avcodec_flush_buffers(codec_ctx_ptr_);
+        if (codec_ctx_ptr_)
+            avcodec_flush_buffers(codec_ctx_ptr_);
 
         auto video_frame = std::make_shared<VideoFrameData>();
         video_frame->flags |= AVFrameFlag::kFlush;
         std::lock_guard<std::recursive_mutex> lock(listener_mutex_);
-        if (listener_ptr_) listener_ptr_->OnNotifyVideoFrame(video_frame);
+        if (listener_ptr_)
+            listener_ptr_->OnNotifyVideoFrame(video_frame);
     }
 }
 
@@ -264,7 +276,8 @@ void VideoDecoder::Impl::DecodeAVPacket() {
     std::shared_ptr<AVPacketData> packet;
     {
         std::lock_guard<std::mutex> lock(packet_queue_mutex_);
-        if (packet_queue_.empty()) return;
+        if (packet_queue_.empty())
+            return;
 
         packet = packet_queue_.front();
         packet_queue_.pop_front();
@@ -276,7 +289,7 @@ void VideoDecoder::Impl::DecodeAVPacket() {
         return;
     }
 
-    AVFrame* frame = av_frame_alloc();
+    AVFrame *frame = av_frame_alloc();
     if (!frame) {
         LOGE(kVideoDecoderTag, "Could not allocate video frame.");
         return;
@@ -295,12 +308,12 @@ void VideoDecoder::Impl::DecodeAVPacket() {
         // GPU 解码帧：直接把 CUDA 硬件帧交给管线，由 CUDA-GL 互操作完成转换与上屏，
         // 避免 av_hw_frame_transfer_data(GPU→CPU) + sws_scale(CPU) + glTexImage2D(CPU→GPU) 往返拷贝。
         if (frame->format == AV_PIX_FMT_CUDA && frame->hw_frames_ctx) {
-            AVFrame* hw_frame = av_frame_alloc();
+            AVFrame *hw_frame = av_frame_alloc();
             if (!hw_frame) {
                 av_frame_free(&frame);
                 return;
             }
-            av_frame_move_ref(hw_frame, frame);  // 转移所有权，frame 可继续接收下一帧
+            av_frame_move_ref(hw_frame, frame); // 转移所有权，frame 可继续接收下一帧
 
             auto video_frame = std::make_shared<VideoFrameData>();
             video_frame->width = hw_frame->width;
@@ -310,8 +323,8 @@ void VideoDecoder::Impl::DecodeAVPacket() {
             video_frame->timebase_num = time_base_.num;
             video_frame->timebase_den = time_base_.den;
             video_frame->pix_format = hw_frame->format;
-            video_frame->hardware_frame = std::shared_ptr<void>(hw_frame, [](void* ptr) {
-                AVFrame* f = static_cast<AVFrame*>(ptr);
+            video_frame->hardware_frame = std::shared_ptr<void>(hw_frame, [](void *ptr) {
+                AVFrame *f = static_cast<AVFrame *>(ptr);
                 av_frame_free(&f);
             });
             video_frame->release_callback_ptr = pipeline_release_callback_ptr_;
@@ -320,15 +333,16 @@ void VideoDecoder::Impl::DecodeAVPacket() {
 
             {
                 std::lock_guard<std::recursive_mutex> lock(listener_mutex_);
-                if (listener_ptr_) listener_ptr_->OnNotifyVideoFrame(video_frame);
+                if (listener_ptr_)
+                    listener_ptr_->OnNotifyVideoFrame(video_frame);
             }
             continue;
         }
 
-        AVFrame* cpu_frame = frame;
-        AVFrame* transfer_frame = nullptr;
+        AVFrame *cpu_frame = frame;
+        AVFrame *transfer_frame = nullptr;
 
-        // 如果是 GPU 解码帧，但没有hw_frames_ctx_， 需要从显存拷贝到内存        
+        // 如果是 GPU 解码帧，但没有hw_frames_ctx_， 需要从显存拷贝到内存
         if (frame->format == AV_PIX_FMT_CUDA) {
             transfer_frame = av_frame_alloc();
             if (!transfer_frame) {
@@ -345,33 +359,18 @@ void VideoDecoder::Impl::DecodeAVPacket() {
             cpu_frame = transfer_frame;
         }
 
-        //cpu解码
+        // cpu解码
         if (!sws_ctx_ptr) {
-            sws_ctx_ptr = sws_getContext(cpu_frame->width, cpu_frame->height, (AVPixelFormat)cpu_frame->format,
-                                          cpu_frame->width, cpu_frame->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr,
-                                          nullptr, nullptr);
-            if (!sws_ctx_ptr) {
-                if (transfer_frame) av_frame_free(&transfer_frame);
-                av_frame_free(&frame);
-                return;
-            }
+            sws_ctx_ptr =
+                sws_getContext(cpu_frame->width, cpu_frame->height, (AVPixelFormat)cpu_frame->format, cpu_frame->width,
+                               cpu_frame->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
         }
-        AVFrame* rgb_frame = av_frame_alloc();
-        if (!rgb_frame) {
-            if (transfer_frame) av_frame_free(&transfer_frame);
-            av_frame_free(&frame);
-            return;
-        }
+        AVFrame *rgb_frame = av_frame_alloc();
 
         int num_bytes = av_image_get_buffer_size(AV_PIX_FMT_RGBA, cpu_frame->width, cpu_frame->height, 1);
         std::shared_ptr<uint8_t> buffer(new uint8_t[num_bytes], std::default_delete<uint8_t[]>());
-        if (av_image_fill_arrays(rgb_frame->data, rgb_frame->linesize, buffer.get(), AV_PIX_FMT_RGBA, cpu_frame->width,
-                                 cpu_frame->height, 1) < 0) {
-            av_frame_free(&rgb_frame);
-            if (transfer_frame) av_frame_free(&transfer_frame);
-            av_frame_free(&frame);
-            return;
-        }
+        av_image_fill_arrays(rgb_frame->data, rgb_frame->linesize, buffer.get(), AV_PIX_FMT_RGBA, cpu_frame->width,
+                             cpu_frame->height, 1);
 
         sws_scale(sws_ctx_ptr, cpu_frame->data, cpu_frame->linesize, 0, cpu_frame->height, rgb_frame->data,
                   rgb_frame->linesize);
@@ -387,12 +386,12 @@ void VideoDecoder::Impl::DecodeAVPacket() {
         video_frame->release_callback_ptr = pipeline_release_callback_ptr_;
 
         av_frame_free(&rgb_frame);
-        if (transfer_frame) av_frame_free(&transfer_frame);
 
         --pipeline_resource_count_;
         {
             std::lock_guard<std::recursive_mutex> lock(listener_mutex_);
-            if (listener_ptr_) listener_ptr_->OnNotifyVideoFrame(video_frame);
+            if (listener_ptr_)
+                listener_ptr_->OnNotifyVideoFrame(video_frame);
         }
     }
 
@@ -405,9 +404,12 @@ void VideoDecoder::Impl::ReleaseVideoPipelineResource() {
 }
 
 void VideoDecoder::Impl::CleanupContext() {
-    if (codec_ctx_ptr_) avcodec_free_context(&codec_ctx_ptr_);
-    if (gpu_ctx_ptr_) av_buffer_unref(&gpu_ctx_ptr_);
-    if (sws_ctx_ptr) sws_freeContext(sws_ctx_ptr);
+    if (codec_ctx_ptr_)
+        avcodec_free_context(&codec_ctx_ptr_);
+    if (gpu_ctx_ptr_)
+        av_buffer_unref(&gpu_ctx_ptr_);
+    if (sws_ctx_ptr)
+        sws_freeContext(sws_ctx_ptr);
     sws_ctx_ptr = nullptr;
 }
 
@@ -419,9 +421,9 @@ VideoDecoder::VideoDecoder() : impl_ptr_(std::make_unique<Impl>()) {}
 
 VideoDecoder::~VideoDecoder() = default;
 
-void VideoDecoder::SetListener(Listener* listener) { impl_ptr_->SetListener(listener); }
+void VideoDecoder::SetListener(Listener *listener) { impl_ptr_->SetListener(listener); }
 
-void VideoDecoder::SetStream(AVStream* stream) { impl_ptr_->SetStream(stream); }
+void VideoDecoder::SetStream(AVStream *stream) { impl_ptr_->SetStream(stream); }
 
 void VideoDecoder::Decode(std::shared_ptr<AVPacketData> packet) { impl_ptr_->Decode(std::move(packet)); }
 
@@ -439,7 +441,4 @@ void VideoDecoder::SetUseGpu(bool useGpu) { impl_ptr_->SetUseGpu(useGpu); }
 
 bool VideoDecoder::IsUsingGpu() { return impl_ptr_->IsUsingGpu(); }
 
-};
-
-
-
+}; // namespace AV

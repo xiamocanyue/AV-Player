@@ -49,6 +49,7 @@ add_executable(MiniPlayer
     AVPlayer/src/VideoFilter/GrayFilter.cpp
     AVPlayer/src/VideoFilter/InvertFilter.cpp
     AVPlayer/src/VideoFilter/VideoFilterImpl.cpp
+    AVPlayer/src/VideoFilter/BrightnessFilter.cpp
     AVPlayer/src/Writer/AudioEncoder.cpp
     AVPlayer/src/Writer/FileWriter.cpp
     AVPlayer/src/Writer/MuxerImpl.cpp

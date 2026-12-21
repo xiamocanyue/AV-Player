@@ -33,7 +33,8 @@ void AVSynchronizer::Start() {
 
 void AVSynchronizer::Pause() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (is_paused_) return;
+    if (is_paused_)
+        return;
     if (fallback_clock_anchored_) {
         const double elapsed =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - fallback_anchor_wall_).count();
@@ -125,8 +126,7 @@ void AVSynchronizer::WorkTask() {
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             queue_cv_.wait_until(lock, next_video_tick, [this]() {
-                return is_abort_.load() || is_reset_.load() ||
-                       (!is_paused_.load() && !audio_sample_queue_.empty());
+                return is_abort_.load() || is_reset_.load() || (!is_paused_.load() && !audio_sample_queue_.empty());
             });
 
             if (is_abort_)
@@ -222,10 +222,10 @@ std::optional<double> AVSynchronizer::GetMasterClockSec(double candidateVideoPts
         }
         if (provider) {
             if (auto audioClock = provider()) {
-                last_master_clock_sec_ = *audioClock;
+                last_master_clock_sec_ = audioClock.value();
                 has_last_master_clock_ = true;
                 fallback_clock_anchored_ = false;
-                return *audioClock;
+                return audioClock.value();
             }
             // 首帧音频刚入队，等待设备写入锚定（超过宽限期则降级，避免无声卡环境卡死）
             const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -282,16 +282,15 @@ void AVSynchronizer::ProcessVideoQueue() {
                     break;
                 }
 
-                const double diff = framePts - *masterClockOpt;
+                const double diff = framePts - masterClockOpt.value();
                 if (diff > kEarlyThresholdSec) {
                     // 视频帧早于主时钟超过半个节拍，留在队首等待下一次 16ms 节拍
                     break;
                 }
 
                 // 视频帧落后超过阈值：若队列中还有后续非 EOS 帧且未达连续丢帧上限，则真正丢弃
-                const bool hasNextVideoFrame =
-                    video_frame_queue_.size() > 1 &&
-                    !((*std::next(video_frame_queue_.begin()))->flags & AVFrameFlag::kEOS);
+                const bool hasNextVideoFrame = video_frame_queue_.size() > 1 &&
+                                               !((*std::next(video_frame_queue_.begin()))->flags & AVFrameFlag::kEOS);
                 if (diff < -kLateDropThresholdSec && hasNextVideoFrame &&
                     consecutive_video_drops_ < kMaxConsecutiveDrops) {
                     video_stream_info_.current_time_stamp = framePts;

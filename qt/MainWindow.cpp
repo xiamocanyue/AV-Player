@@ -4,8 +4,9 @@
 #include <QDir>
 #include <QSplitter>
 #include <QVBoxLayout>
-#include <iostream>
+#include <qslider.h>
 
+#include "ControllerWidget.h"
 #include "OpenGLView.h"
 
 MainWindow::MainWindow() : QWidget() {
@@ -42,9 +43,7 @@ MainWindow::MainWindow() : QWidget() {
     progress_slider_ = new QSlider(Qt::Horizontal, this);
     progress_slider_->setRange(0, 1000);
     progress_slider_->setValue(0);
-    connect(progress_slider_, &QSlider::sliderReleased, this, [this]() {
-        onSliderMoved(progress_slider_->value());
-    });
+    connect(progress_slider_, &QSlider::sliderReleased, this, [this]() { onSliderMoved(progress_slider_->value()); });
     connect(progress_slider_, &QSlider::actionTriggered, this, [this](int action) {
         if (action == QAbstractSlider::SliderPageStepAdd || action == QAbstractSlider::SliderPageStepSub) {
             onSliderMoved(progress_slider_->sliderPosition());
@@ -120,7 +119,8 @@ void MainWindow::onControllerCurrentChanged(int index) {
 }
 
 void MainWindow::onControllerProgress(float current, float total) {
-    if (progress_slider_->isSliderDown()) return;
+    if (progress_slider_->isSliderDown())
+        return;
     if (total > 0.0f) {
         progress_slider_->setValue(static_cast<int>(current / total * 1000));
     } else {
