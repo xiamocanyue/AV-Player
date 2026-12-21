@@ -49,7 +49,7 @@ private slots:
 private:
     void playItem(int index);
     void playVideo(const MediaItem &item);
-    void openHls(const QString &url);
+    void openHls(const QString &url, int retries = 0, float position = 0.0f);
     void failHls(const QString &message);
     void playImage(const MediaItem &item);
     void playPdf(const MediaItem &item);
@@ -75,6 +75,7 @@ private:
 
     std::thread open_thread_;
     std::shared_ptr<HlsRequest> hls_request_;
+    float hls_progress_{0.0f};
     quint64 generation_{0};
 
     // PDF 播放状态

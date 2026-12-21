@@ -29,11 +29,119 @@ void DeMuxerImpl::SetListener(DeMuxer::Listener* listener) {
 
 int DeMuxerImpl::Interrupt(void* opaque) {
     const auto& self = *static_cast<DeMuxerImpl*>(opaque);
-    return self.is_abort_ || self.hls_->cancelled || std::chrono::steady_clock::now() >= self.deadline_;
+    return self.is_abort_ || self.hls_->cancelled || self.io_error_ < 0 ||
+           std::chrono::steady_clock::now() >= self.deadline_;
 }
 
-void DeMuxerImpl::ResetDeadline() {
-    deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+namespace {
+constexpr int kOpenSeconds = 30;
+constexpr int kProbeSeconds = 30;
+constexpr int kReadSeconds = 10;
+constexpr int kMaxRetries = 3;
+
+bool IsTransient(int error) {
+    return error == AVERROR(EIO) || error == AVERROR(ETIMEDOUT) || error == AVERROR(EAGAIN) ||
+           error == AVERROR(ECONNRESET) || error == AVERROR(ECONNREFUSED) || error == AVERROR(ECONNABORTED) ||
+           error == AVERROR(ENETUNREACH) || error == AVERROR(EPIPE) || error == AVERROR_HTTP_SERVER_ERROR;
+}
+} // namespace
+
+void DeMuxerImpl::ResetDeadline(int seconds) {
+    deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    io_error_ = 0;
+}
+
+bool DeMuxerImpl::Retry(const char* stage, int error) {
+    if (is_abort_ || hls_->cancelled) return false;
+    char buffer[AV_ERROR_MAX_STRING_SIZE]{};
+    av_strerror(error, buffer, sizeof(buffer));
+    const char* message = error == AVERROR(ETIMEDOUT) ? "timeout" : buffer;
+    if (!IsTransient(error) || hls_->retries >= kMaxRetries) {
+        if (error == AVERROR_HTTP_NOT_FOUND) hls_->failure = HlsRequest::Failure::NotFound;
+        else if (error == AVERROR(ETIMEDOUT)) hls_->failure = HlsRequest::Failure::Timeout;
+        else if (IsTransient(error)) hls_->failure = HlsRequest::Failure::Network;
+        LOGE("HLS", "%s failed: %s (%d), retries=%d", stage, message, error, hls_->retries);
+        return false;
+    }
+    const int delay = 1 << hls_->retries;
+    ++hls_->retries;
+    LOGW("HLS", "%s: %s (%d), retry %d/%d in %ds", stage, message, error, hls_->retries, kMaxRetries, delay);
+    if (hls_->onRetry) hls_->onRetry(hls_->retries, delay);
+    // Stop 和切换条目不能被退避等待阻塞。
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(delay);
+    while (!is_abort_ && !hls_->cancelled) {
+        if (std::chrono::steady_clock::now() >= until) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+
+// 在 FFmpeg 跳过失败的分片之前重试同一请求。沿用原始 io_open 的协议限制和中断回调。
+int DeMuxerImpl::OpenUrl(AVFormatContext* ctx, AVIOContext** pb, const char* url, int flags,
+                         AVDictionary** options) {
+    auto& self = *static_cast<DeMuxerImpl*>(ctx->opaque);
+    for (;;) {
+        if (Interrupt(&self)) return AVERROR_EXIT;
+        AVDictionary* copy = nullptr;
+        int result = av_dict_copy(&copy, options ? *options : nullptr, 0);
+        if (result >= 0) result = av_dict_set_int(&copy, "rw_timeout", kReadSeconds * AV_TIME_BASE, 0);
+        if (result >= 0) result = self.io_open_(ctx, pb, url, flags, &copy);
+        if (result >= 0 && options) {
+            av_dict_free(options);
+            *options = copy;
+            return result;
+        }
+        av_dict_free(&copy);
+        if (result >= 0) return result;
+        // 建连时提前关闭与读到点播结尾是两种情况。
+        if (result == AVERROR_EOF) result = AVERROR(EIO);
+        if (Interrupt(&self)) return result;
+        // 剩余时间不足以退避时，交给外层重开，避免同一次失败扣两次重试次数。
+        const int attempts = self.hls_->retries;
+        if (!IsTransient(result) || attempts >= kMaxRetries ||
+            std::chrono::steady_clock::now() + std::chrono::seconds(1 << attempts) >= self.deadline_ ||
+            !self.Retry("HTTP", result)) {
+            self.io_error_ = result;
+            return result;
+        }
+    }
+}
+
+bool DeMuxerImpl::OpenHls(const std::string& url) {
+    AVInputFormat* input = av_find_input_format("hls");
+    if (!input) return false;
+    while (!hls_->cancelled && !is_abort_) {
+        format_ctx_ptr_ = avformat_alloc_context();
+        if (!format_ctx_ptr_) return false;
+        format_ctx_ptr_->interrupt_callback = {Interrupt, this};
+        format_ctx_ptr_->opaque = this;
+        io_open_ = format_ctx_ptr_->io_open;
+        format_ctx_ptr_->io_open = OpenUrl;
+        AVDictionary* options = nullptr;
+        // 禁止网络清单引用本地文件。
+        av_dict_set(&options, "protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy", 0);
+        // 固定选一路播放，无需提前为每个清晰度再建立一条分片连接。
+        av_dict_set(&options, "http_multiple", "0", 0);
+        const char* stage = "open";
+        ResetDeadline(kOpenSeconds);
+        int result = avformat_open_input(&format_ctx_ptr_, url.c_str(), input, &options);
+        av_dict_free(&options);
+        if (result >= 0 && !Interrupt(this)) {
+            stage = "probe";
+            ResetDeadline(kProbeSeconds);
+            result = avformat_find_stream_info(format_ctx_ptr_, nullptr);
+        }
+        if (result >= 0 && !Interrupt(this)) {
+            if (format_ctx_ptr_->duration > 0) return true;
+            result = AVERROR_INVALIDDATA;
+        }
+        // 中断后 FFmpeg 可能仍返回部分探测结果。重建上下文，避免沿用已失效的连接。
+        if (io_error_ < 0) result = io_error_;
+        else if (std::chrono::steady_clock::now() >= deadline_) result = AVERROR(ETIMEDOUT);
+        avformat_close_input(&format_ctx_ptr_);
+        if (!Retry(stage, result)) return false;
+    }
+    return false;
 }
 
 bool DeMuxerImpl::Open(const std::string& url, std::shared_ptr<HlsRequest> hls) {
@@ -54,29 +162,14 @@ bool DeMuxerImpl::Open(const std::string& url, std::shared_ptr<HlsRequest> hls) 
     audio_stream_.pipeline_resource_count = kPacketResourceCount;
     video_stream_.pipeline_resource_count = kPacketResourceCount;
 
-    AVDictionary* options = nullptr;
-    AVInputFormat* input = nullptr;
-    if (hls_) {
-        input = av_find_input_format("hls");
-        if (!input || hls_->cancelled) return false;
-        format_ctx_ptr_ = avformat_alloc_context();
-        if (!format_ctx_ptr_) return false;
-        format_ctx_ptr_->interrupt_callback = {Interrupt, this};
-        ResetDeadline();
-        // 禁止网络清单引用本地文件。
-        av_dict_set(&options, "protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy", 0);
-        av_dict_set(&options, "rw_timeout", "10000000", 0);
-    }
-    const int result = avformat_open_input(&format_ctx_ptr_, url.c_str(), input, &options);
-    av_dict_free(&options);
-    if (result < 0) return false;
-    if (hls_) ResetDeadline();
-    if (avformat_find_stream_info(format_ctx_ptr_, nullptr) < 0 ||
-        (hls_ && (format_ctx_ptr_->duration <= 0 || hls_->cancelled))) {
-        avformat_close_input(&format_ctx_ptr_);
-        return false;
-    }
-    if (hls_) {
+    if (!hls_) {
+        if (avformat_open_input(&format_ctx_ptr_, url.c_str(), nullptr, nullptr) < 0) return false;
+        if (avformat_find_stream_info(format_ctx_ptr_, nullptr) < 0) {
+            avformat_close_input(&format_ctx_ptr_);
+            return false;
+        }
+    } else {
+        if (!OpenHls(url)) return false;
         // 主清单固定选择一路视频和关联音轨，避免混用不同清晰度。
         const int video = av_find_best_stream(format_ctx_ptr_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
         if (video < 0 || !avcodec_find_decoder(format_ctx_ptr_->streams[video]->codecpar->codec_id)) {
@@ -174,18 +267,18 @@ bool DeMuxerImpl::ReadAndSendPacket() {
     }
 
     AVPacket packet{};
-    if (hls_) ResetDeadline();
+    if (hls_) ResetDeadline(kReadSeconds);
     auto ret = av_read_frame(format_ctx_ptr_, &packet);
     if (hls_ && (is_abort_ || hls_->cancelled)) {
         av_packet_unref(&packet);
         return false;
     }
-    if (hls_ && ret < 0 && (ret != AVERROR_EOF || Interrupt(this))) {
-        if (ret == AVERROR(EAGAIN) && !Interrupt(this)) {
-            sync_notify_.Wait(10);
-            return true;
-        }
-        if (hls_->onReadError) hls_->onReadError();
+    if (hls_ && (Interrupt(this) || (ret < 0 && ret != AVERROR_EOF))) {
+        av_packet_unref(&packet);
+        int error = io_error_ < 0 ? io_error_ : ret;
+        if (!io_error_ && std::chrono::steady_clock::now() >= deadline_) error = AVERROR(ETIMEDOUT);
+        const bool reconnect = Retry("read", error);
+        if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError(reconnect);
         return false;
     }
     if (hls_ && ret >= 0 && first_dts_us_ == AV_NOPTS_VALUE && packet.dts != AV_NOPTS_VALUE) {
@@ -201,7 +294,7 @@ bool DeMuxerImpl::ReadAndSendPacket() {
             av_packet_unref(&packet);
             preroll_us_ *= 2;
             if (SeekHls()) return true;
-            if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError();
+            if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError(false);
             return false;
         }
         seek_target_us_ = AV_NOPTS_VALUE;
@@ -268,9 +361,9 @@ bool DeMuxerImpl::ReadAndSendPacket() {
 
 bool DeMuxerImpl::SeekHls() {
     // FFmpeg 4.4 的 HLS 可能跳到目标之后的关键帧。提前定位，再解码到目标位置。
-    ResetDeadline();
+    ResetDeadline(kReadSeconds);
     const auto timestamp = std::max(first_dts_us_, seek_target_us_ - preroll_us_);
-    return av_seek_frame(format_ctx_ptr_, -1, timestamp, AVSEEK_FLAG_BACKWARD) >= 0;
+    return av_seek_frame(format_ctx_ptr_, -1, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 && !Interrupt(this);
 }
 
 void DeMuxerImpl::ProcessSeek(float progress) {
@@ -295,7 +388,7 @@ void DeMuxerImpl::ProcessSeek(float progress) {
     if (!ok) {
         LOGE("DeMuxer", "Seek failed");
         if (hls_) {
-            if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError();
+            if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError(false);
             return;
         }
     }

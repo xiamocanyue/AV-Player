@@ -19,8 +19,10 @@ public:
     void NotifyPlaybackStarted() override {}
     void NotifyPlaybackTimeChanged(float timeStamp, float duration) override {
         QMetaObject::invokeMethod(owner_, [owner = owner_, id = generation_, timeStamp, duration]() {
-            if (owner->generation_ == id && owner->isPlaying())
+            if (owner->generation_ == id && owner->isPlaying()) {
+                if (owner->hls_request_ && duration > 0) owner->hls_progress_ = timeStamp / duration;
                 emit owner->progressChanged(timeStamp, duration);
+            }
         }, Qt::QueuedConnection);
     }
     void NotifyPlaybackPaused() override {}
@@ -90,12 +92,12 @@ void MediaController::playVideo(const MediaItem &item) {
         return;
     }
     is_busy_ = true;
-    eof_listener_ptr_ = std::make_shared<EofListener>(this);
-    player_ptr_->SetPlaybackListener(eof_listener_ptr_);
     if (item.is_hls) {
         openHls(item.path);
         return;
     }
+    eof_listener_ptr_ = std::make_shared<EofListener>(this);
+    player_ptr_->SetPlaybackListener(eof_listener_ptr_);
     std::string path = item.path.toStdString();
     bool ok = player_ptr_->Open(path);
     LOGI(kMediaTag, "playVideo Open=%d path=%s", ok ? 1 : 0, path.c_str());
@@ -110,36 +112,72 @@ void MediaController::playVideo(const MediaItem &item) {
     is_busy_ = false;
 }
 
-void MediaController::openHls(const QString &url) {
-    emit hlsStatusChanged(QStringLiteral("正在打开 HLS 点播…"));
+void MediaController::openHls(const QString &url, int retries, float position) {
+    eof_listener_ptr_ = std::make_shared<EofListener>(this);
+    player_ptr_->SetPlaybackListener(eof_listener_ptr_);
+    hls_progress_ = position;
+    emit hlsStatusChanged(retries ? QStringLiteral("正在恢复 HLS 点播…") : QStringLiteral("正在打开 HLS 点播…"));
     const auto id = generation_;
     hls_request_ = std::make_shared<HlsRequest>();
-    hls_request_->onReadError = [this, id]() {
-        QMetaObject::invokeMethod(this, [this, id]() {
-            if (id == generation_) failHls(QStringLiteral("HLS 读取或跳转失败，请检查网络后重试"));
+    hls_request_->retries = retries;
+    hls_request_->onRetry = [this, id](int attempt, int delay) {
+        QMetaObject::invokeMethod(this, [this, id, attempt, delay]() {
+            if (id == generation_ && is_busy_)
+                emit hlsStatusChanged(QStringLiteral("HLS 网络异常，%1 秒后第 %2 次重试").arg(delay).arg(attempt));
+        }, Qt::QueuedConnection);
+    };
+    hls_request_->onReadError = [this, id, url](bool reconnect) {
+        QMetaObject::invokeMethod(this, [this, id, url, reconnect]() {
+            if (id != generation_) return;
+            if (!reconnect) {
+                failHls(QStringLiteral("HLS 读取或跳转失败，请检查网络后重试"));
+                return;
+            }
+            // 读包中断后不能继续使用原来的 FFmpeg 上下文，从最近显示的画面恢复。
+            const int attempts = hls_request_->retries;
+            const bool paused = is_pause_;
+            stop();
+            is_pause_ = paused;
+            is_playing_ = is_busy_ = true;
+            openHls(url, attempts, hls_progress_);
         }, Qt::QueuedConnection);
     };
     // 打开和探测可能阻塞。只在 GUI 线程启动音频设备、更新控件。
-    open_thread_ = std::thread([this, id, request = hls_request_, path = url.toStdString()]() mutable {
+    open_thread_ = std::thread([this, id, retries, position, request = hls_request_, path = url.toStdString()]() mutable {
         const bool ok = player_ptr_->Open(path, request);
-        QMetaObject::invokeMethod(this, [this, id, ok]() {
+        QMetaObject::invokeMethod(this, [this, id, ok, retries, position]() {
             if (id != generation_) return;
             open_thread_.join();
             if (!ok) {
                 failHls(QStringLiteral("无法打开 HLS 点播，请检查地址和网络。仅支持有时长的视频点播清单"));
                 return;
             }
+            if (!retries) hls_request_->retries = 0;
+            if (position > 0) player_ptr_->SeekTo(position);
             is_busy_ = false;
             emit hlsStatusChanged(QStringLiteral("HLS 点播"));
-            player_ptr_->Play();
+            if (!is_pause_) player_ptr_->Play();
         }, Qt::QueuedConnection);
     });
 }
 
 void MediaController::failHls(const QString &message) {
+    const auto failure = hls_request_->failure;
     stop();
     emit playlistFinished();
-    emit hlsStatusChanged(message);
+    switch (failure) {
+    case HlsRequest::Failure::NotFound:
+        emit hlsStatusChanged(QStringLiteral("HLS 清单或分片不存在（HTTP 404），请检查地址"));
+        break;
+    case HlsRequest::Failure::Timeout:
+        emit hlsStatusChanged(QStringLiteral("HLS 请求超时，已达到重试上限"));
+        break;
+    case HlsRequest::Failure::Network:
+        emit hlsStatusChanged(QStringLiteral("HLS 多次连接失败，请检查网络、代理或视频源"));
+        break;
+    default:
+        emit hlsStatusChanged(message);
+    }
 }
 
 void MediaController::playImage(const MediaItem &item) {

@@ -36,7 +36,10 @@ private:
     void WorkTask();
     void ProcessSeek(float progress);
     static int Interrupt(void* opaque);
-    void ResetDeadline();
+    void ResetDeadline(int seconds);
+    bool Retry(const char* stage, int error);
+    static int OpenUrl(AVFormatContext* ctx, AVIOContext** pb, const char* url, int flags, AVDictionary** options);
+    bool OpenHls(const std::string& url);
     bool SeekHls();
     bool ReadAndSendPacket();
 
@@ -72,6 +75,8 @@ private:
     std::atomic<float> duration_{0.0f};
     std::shared_ptr<HlsRequest> hls_;
     std::chrono::steady_clock::time_point deadline_;
+    decltype(AVFormatContext::io_open) io_open_{nullptr};
+    int io_error_{0};
 
 };
 
