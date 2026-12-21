@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QTimer>
 #include <memory>
+#include <thread>
 
 #include "Interface/VideoDisplay.h"
 #include "MediaPlaylist.h"
@@ -40,6 +41,7 @@ signals:
     void currentItemChanged(int index);
     void progressChanged(float current, float total);
     void playlistFinished();
+    void hlsStatusChanged(const QString &message);
 
 private slots:
     void onSlideTick();
@@ -47,6 +49,8 @@ private slots:
 private:
     void playItem(int index);
     void playVideo(const MediaItem &item);
+    void openHls(const QString &url);
+    void failHls(const QString &message);
     void playImage(const MediaItem &item);
     void playPdf(const MediaItem &item);
     void showRgbaImage(const QImage &image);
@@ -68,6 +72,10 @@ private:
     bool is_playing_{false};
     bool is_pause_{false};
     bool is_busy_{false}; ///< 防重入：playVideo 执行期间为 true
+
+    std::thread open_thread_;
+    std::shared_ptr<HlsRequest> hls_request_;
+    quint64 generation_{0};
 
     // PDF 播放状态
     std::unique_ptr<QPdfDocument> pdf_document_;

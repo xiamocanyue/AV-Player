@@ -19,6 +19,7 @@ public:
 
     /// 添加单个文件
     void addItem(const QString &filePath);
+    bool addHls(const QString &url);
     /// 批量添加文件
     void addItems(const QStringList &filePaths);
     /// 从目录重建（扫描全部受支持文件），并清空原有列表

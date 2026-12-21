@@ -1,6 +1,7 @@
 #include "DemuxerImpl.h"
 
 #include "Log.h"
+#include <algorithm>
 
 namespace AV {
 
@@ -13,8 +14,6 @@ DeMuxerImpl :: DeMuxerImpl() {
         std::make_shared<std::function<void()>>([&]() { ReleaseVideoPipelineResource(); });
     audio_stream_.pipeline_release_callback_ptr =
         std::make_shared<std::function<void()>>([&]() { ReleaseAudioPipelineResource(); });
-
-    Start();    
 }
 
 DeMuxerImpl::~DeMuxerImpl() {
@@ -28,28 +27,72 @@ void DeMuxerImpl::SetListener(DeMuxer::Listener* listener) {
     listener_ptr_ = listener;
 }
 
-bool DeMuxerImpl::Open(const std::string& url) {
+int DeMuxerImpl::Interrupt(void* opaque) {
+    const auto& self = *static_cast<DeMuxerImpl*>(opaque);
+    return self.is_abort_ || self.hls_->cancelled || std::chrono::steady_clock::now() >= self.deadline_;
+}
+
+void DeMuxerImpl::ResetDeadline() {
+    deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+}
+
+bool DeMuxerImpl::Open(const std::string& url, std::shared_ptr<HlsRequest> hls) {
+    Stop();
     std::lock_guard<std::mutex> lock(format_mutex_);
     // 关闭上一个文件，支持连续播放
     if (format_ctx_ptr_) {
         avformat_close_input(&format_ctx_ptr_);
         format_ctx_ptr_ = nullptr;
     }
+    hls_ = std::move(hls);
+    is_abort_ = false;
+    seek_progress_ = -1.0f;
+    duration_ = 0;
+    first_dts_us_ = seek_target_us_ = AV_NOPTS_VALUE;
     audio_stream_.stream_index = -1;
     video_stream_.stream_index = -1;
     audio_stream_.pipeline_resource_count = kPacketResourceCount;
     video_stream_.pipeline_resource_count = kPacketResourceCount;
 
-    if (avformat_open_input(&format_ctx_ptr_, url.c_str(), nullptr, nullptr) != 0) {
-        return false;
+    AVDictionary* options = nullptr;
+    AVInputFormat* input = nullptr;
+    if (hls_) {
+        input = av_find_input_format("hls");
+        if (!input || hls_->cancelled) return false;
+        format_ctx_ptr_ = avformat_alloc_context();
+        if (!format_ctx_ptr_) return false;
+        format_ctx_ptr_->interrupt_callback = {Interrupt, this};
+        ResetDeadline();
+        // 禁止网络清单引用本地文件。
+        av_dict_set(&options, "protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy", 0);
+        av_dict_set(&options, "rw_timeout", "10000000", 0);
     }
-    if (avformat_find_stream_info(format_ctx_ptr_, nullptr) < 0) {
+    const int result = avformat_open_input(&format_ctx_ptr_, url.c_str(), input, &options);
+    av_dict_free(&options);
+    if (result < 0) return false;
+    if (hls_) ResetDeadline();
+    if (avformat_find_stream_info(format_ctx_ptr_, nullptr) < 0 ||
+        (hls_ && (format_ctx_ptr_->duration <= 0 || hls_->cancelled))) {
         avformat_close_input(&format_ctx_ptr_);
-        format_ctx_ptr_ = nullptr;
         return false;
     }
-
+    if (hls_) {
+        // 主清单固定选择一路视频和关联音轨，避免混用不同清晰度。
+        const int video = av_find_best_stream(format_ctx_ptr_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+        if (video < 0 || !avcodec_find_decoder(format_ctx_ptr_->streams[video]->codecpar->codec_id)) {
+            avformat_close_input(&format_ctx_ptr_);
+            return false;
+        }
+        const int audio = av_find_best_stream(format_ctx_ptr_, AVMEDIA_TYPE_AUDIO, -1, video, nullptr, 0);
+        for (unsigned i = 0; i < format_ctx_ptr_->nb_streams; ++i) {
+            if (static_cast<int>(i) != video && static_cast<int>(i) != audio)
+                format_ctx_ptr_->streams[i]->discard = AVDISCARD_ALL;
+        }
+    }
+    if (format_ctx_ptr_->duration > 0)
+        duration_ = format_ctx_ptr_->duration / static_cast<float>(AV_TIME_BASE);
     for (unsigned int i = 0; i < format_ctx_ptr_->nb_streams; ++i) {
+        if (format_ctx_ptr_->streams[i]->discard == AVDISCARD_ALL) continue;
         if (format_ctx_ptr_->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
             audio_stream_.stream_index = i;
             std::lock_guard<std::mutex> lock(listener_mutex_);
@@ -82,7 +125,6 @@ void DeMuxerImpl::Pause() { is_pause_ = true; }
 
 void DeMuxerImpl::SeekTo(float progress) {
     seek_progress_ = progress;
-    is_seek_ = true;
     sync_notify_.Notify();
 }
 
@@ -91,18 +133,21 @@ void DeMuxerImpl::Stop() {
     sync_notify_.Notify();
     if (work_thread_ptr_ && work_thread_ptr_->joinable()) work_thread_ptr_->join();
     work_thread_ptr_.reset();
+    if (hls_) {
+        avformat_close_input(&format_ctx_ptr_);
+        hls_.reset();
+    }
 }
 
 float DeMuxerImpl::GetDuration() {
-    std::lock_guard<std::mutex> lock(format_mutex_);
-    if (!format_ctx_ptr_) return 0;
-    return format_ctx_ptr_->duration / static_cast<float>(AV_TIME_BASE);
+    return duration_.load();
 }
 
 void DeMuxerImpl::WorkTask() {
     while (!is_abort_) {
-        if (is_seek_) {
-            ProcessSeek();
+        const float progress = seek_progress_.exchange(-1.0f);
+        if (progress >= 0) {
+            ProcessSeek(progress);
             continue;
         }
 
@@ -128,8 +173,46 @@ bool DeMuxerImpl::ReadAndSendPacket() {
         return true;
     }
 
-    AVPacket packet;
+    AVPacket packet{};
+    if (hls_) ResetDeadline();
     auto ret = av_read_frame(format_ctx_ptr_, &packet);
+    if (hls_ && (is_abort_ || hls_->cancelled)) {
+        av_packet_unref(&packet);
+        return false;
+    }
+    if (hls_ && ret < 0 && (ret != AVERROR_EOF || Interrupt(this))) {
+        if (ret == AVERROR(EAGAIN) && !Interrupt(this)) {
+            sync_notify_.Wait(10);
+            return true;
+        }
+        if (hls_->onReadError) hls_->onReadError();
+        return false;
+    }
+    if (hls_ && ret >= 0 && first_dts_us_ == AV_NOPTS_VALUE && packet.dts != AV_NOPTS_VALUE) {
+        first_dts_us_ = av_rescale_q(packet.dts, format_ctx_ptr_->streams[packet.stream_index]->time_base,
+                                     AVRational{1, AV_TIME_BASE});
+    }
+    if (hls_ && seek_target_us_ != AV_NOPTS_VALUE &&
+        (ret == AVERROR_EOF || (ret >= 0 && packet.stream_index == video_stream_.stream_index))) {
+        const auto time_base = format_ctx_ptr_->streams[video_stream_.stream_index]->time_base;
+        const bool too_late = ret == AVERROR_EOF || (packet.pts != AV_NOPTS_VALUE &&
+            av_rescale_q(packet.pts, time_base, AVRational{1, AV_TIME_BASE}) > seek_target_us_);
+        if (too_late && seek_target_us_ - preroll_us_ > first_dts_us_) {
+            av_packet_unref(&packet);
+            preroll_us_ *= 2;
+            if (SeekHls()) return true;
+            if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError();
+            return false;
+        }
+        seek_target_us_ = AV_NOPTS_VALUE;
+    }
+    if (hls_ && ret >= 0 && format_ctx_ptr_->start_time != AV_NOPTS_VALUE) {
+        // TS 起点不一定为零，两轨减去相同的起点以保留相对偏移。
+        const auto base = av_rescale_q(format_ctx_ptr_->start_time, AVRational{1, AV_TIME_BASE},
+                                      format_ctx_ptr_->streams[packet.stream_index]->time_base);
+        if (packet.pts != AV_NOPTS_VALUE) packet.pts -= base;
+        if (packet.dts != AV_NOPTS_VALUE) packet.dts -= base;
+    }
     if (ret >= 0) {
         std::lock_guard<std::mutex> lock(listener_mutex_);
         if (listener_ptr_) {
@@ -148,7 +231,21 @@ bool DeMuxerImpl::ReadAndSendPacket() {
         av_packet_unref(&packet);
     } else if (ret == AVERROR_EOF) {
         is_pause_ = true;
-        // 通知监听器 EOF，并向解码器发送 flush 包清空残留状态
+        if (hls_) {
+            // 末尾仍有预读数据，按顺序排空，不能像 Seek 一样清队列。
+            std::lock_guard<std::mutex> listenerLock(listener_mutex_);
+            if (!listener_ptr_) return false;
+            if (audio_stream_.stream_index >= 0) {
+                auto end = std::make_shared<AVPacketData>(nullptr);
+                end->flags = AVFrameFlag::kEOS;
+                listener_ptr_->OnNotifyAudioPacket(end);
+            }
+            auto end = std::make_shared<AVPacketData>(nullptr);
+            end->flags = AVFrameFlag::kEOS;
+            listener_ptr_->OnNotifyVideoPacket(end);
+            return true;
+        }
+        // 本地文件沿用原有结束通知
         {
             std::lock_guard<std::mutex> listenerLock(listener_mutex_);
             if (listener_ptr_) listener_ptr_->OnDeMuxEOF();
@@ -169,7 +266,14 @@ bool DeMuxerImpl::ReadAndSendPacket() {
 }
 
 
-void DeMuxerImpl::ProcessSeek() {
+bool DeMuxerImpl::SeekHls() {
+    // FFmpeg 4.4 的 HLS 可能跳到目标之后的关键帧。提前定位，再解码到目标位置。
+    ResetDeadline();
+    const auto timestamp = std::max(first_dts_us_, seek_target_us_ - preroll_us_);
+    return av_seek_frame(format_ctx_ptr_, -1, timestamp, AVSEEK_FLAG_BACKWARD) >= 0;
+}
+
+void DeMuxerImpl::ProcessSeek(float progress) {
     std::lock_guard<std::mutex> lock(format_mutex_);
     if (!format_ctx_ptr_) return;
 
@@ -177,24 +281,41 @@ void DeMuxerImpl::ProcessSeek() {
         (format_ctx_ptr_->start_time != AV_NOPTS_VALUE) ? format_ctx_ptr_->start_time : 0;
     const int64_t duration =
         (format_ctx_ptr_->duration != AV_NOPTS_VALUE && format_ctx_ptr_->duration > 0) ? format_ctx_ptr_->duration : 0;
-    int64_t timestamp = start_time + static_cast<int64_t>(seek_progress_ * duration);
-    if (av_seek_frame(format_ctx_ptr_, -1, timestamp, AVSEEK_FLAG_BACKWARD) < 0) {
+    int64_t position = static_cast<int64_t>(progress * duration);
+    if (hls_) {
+        const auto fps = format_ctx_ptr_->streams[video_stream_.stream_index]->avg_frame_rate;
+        const int64_t frame_us = fps.num > 0 && fps.den > 0 ? av_rescale(AV_TIME_BASE, fps.den, fps.num) : 100000;
+        position = std::min(position, std::max<int64_t>(0, duration - frame_us));
+        if (first_dts_us_ == AV_NOPTS_VALUE) first_dts_us_ = start_time;
+        seek_target_us_ = start_time + position;
+        preroll_us_ = AV_TIME_BASE;
+    }
+    const bool ok = hls_ ? SeekHls()
+                         : av_seek_frame(format_ctx_ptr_, -1, start_time + position, AVSEEK_FLAG_BACKWARD) >= 0;
+    if (!ok) {
         LOGE("DeMuxer", "Seek failed");
+        if (hls_) {
+            if (!is_abort_ && !hls_->cancelled && hls_->onReadError) hls_->onReadError();
+            return;
+        }
     }
 
     {
         std::lock_guard<std::mutex> listenerLock(listener_mutex_);
         auto audioPacket = std::make_shared<AVPacketData>(nullptr);
         audioPacket->flags |= AVFrameFlag::kFlush;
+        if (hls_ && audio_stream_.stream_index >= 0)
+            audioPacket->discard_before_pts = av_rescale_q(position, AVRational{1, AV_TIME_BASE},
+                format_ctx_ptr_->streams[audio_stream_.stream_index]->time_base);
         listener_ptr_->OnNotifyAudioPacket(audioPacket);
 
         auto videoPacket = std::make_shared<AVPacketData>(nullptr);
         videoPacket->flags |= AVFrameFlag::kFlush;
+        if (hls_)
+            videoPacket->discard_before_pts = av_rescale_q(position, AVRational{1, AV_TIME_BASE},
+                format_ctx_ptr_->streams[video_stream_.stream_index]->time_base);
         listener_ptr_->OnNotifyVideoPacket(videoPacket);
     }
-
-    seek_progress_ = -1.0f;
-    is_seek_ = false;
 }
 
 

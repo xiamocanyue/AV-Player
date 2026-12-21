@@ -20,7 +20,7 @@ struct FileReader::Impl : DeMuxer::Listener, AudioDecoder::Listener, VideoDecode
 
     void SetListener(FileReader::Listener* listener);
 
-    bool Open(std::string& filePath);
+    bool Open(std::string& filePath, std::shared_ptr<HlsRequest> hls);
     void Start();
     void Pause();
     void SeekTo(float progress);
@@ -84,10 +84,10 @@ void FileReader::Impl::SetListener(FileReader::Listener* listener) {
     listener_ptr_ = listener;
 }
 
-bool FileReader::Impl::Open(std::string& filePath) {
+bool FileReader::Impl::Open(std::string& filePath, std::shared_ptr<HlsRequest> hls) {
     if (!demuxer_ptr_) return false;
-    LOGI(kFileReaderTag, "Open filePath: %s", filePath.c_str());
-    return demuxer_ptr_->Open(filePath);
+    if (!hls) LOGI(kFileReaderTag, "Open filePath: %s", filePath.c_str());
+    return demuxer_ptr_->Open(filePath, std::move(hls));
 }
 
 void FileReader::Impl::Start() {
@@ -175,7 +175,7 @@ FileReader::~FileReader() = default;
 
 void FileReader::SetListener(Listener* listener) { impl_ptr_->SetListener(listener); }
 
-bool FileReader::Open(std::string& filePath) { return impl_ptr_->Open(filePath); }
+bool FileReader::Open(std::string& filePath, std::shared_ptr<HlsRequest> hls) { return impl_ptr_->Open(filePath, std::move(hls)); }
 
 void FileReader::Start() { impl_ptr_->Start(); }
 

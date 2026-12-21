@@ -2,6 +2,7 @@
 #include <memory>
 
 #include "GLContext.h"
+#include "HlsRequest.h"
 #include "VideoFilter.h"
 
 namespace AV {
@@ -23,7 +24,7 @@ struct Player {
 
     virtual void SetPlaybackListener(std::shared_ptr<PlaybackListener> listener) = 0;
 
-    virtual bool Open(std::string &filePath) = 0;
+    virtual bool Open(std::string &filePath, std::shared_ptr<HlsRequest> hls = {}) = 0;
     virtual void Play() = 0;
     virtual void Pause() = 0;
     virtual void Stop() = 0;

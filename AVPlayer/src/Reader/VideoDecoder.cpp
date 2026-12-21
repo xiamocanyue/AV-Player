@@ -57,6 +57,7 @@ private:
     AVBufferRef *gpu_ctx_ptr_{nullptr};      // CUDA 硬件设备上下文（GPU 解码时创建）
     SwsContext *sws_ctx_ptr{nullptr};        // 缩放上下文（仅 CPU 路径使用）
     AVRational time_base_{AVRational{1, 1}};
+    int64_t discard_before_pts_{AV_NOPTS_VALUE};
     bool is_use_gpu_{false};     // 是否使用 GPU 解码（默认 false）
     bool is_gpu_decoder_{false}; // 实际使用的是否为 GPU 解码器
 
@@ -100,6 +101,7 @@ void VideoDecoder::Impl::SetStream(struct AVStream *stream) {
         packet_queue_.clear();
     }
     pipeline_resource_count_ = kPipelineResourceCount;
+    discard_before_pts_ = AV_NOPTS_VALUE;
     std::lock_guard<std::mutex> lock(codec_context_mutex_);
     CleanupContext();
 
@@ -261,6 +263,7 @@ void VideoDecoder::Impl::CheckFlushPacket() {
     auto packet = packet_queue_.front();
     if (packet->flags & AVFrameFlag::kFlush) {
         packet_queue_.pop_front();
+        discard_before_pts_ = packet->discard_before_pts;
         if (codec_ctx_ptr_)
             avcodec_flush_buffers(codec_ctx_ptr_);
 
@@ -279,12 +282,13 @@ void VideoDecoder::Impl::DecodeAVPacket() {
         if (packet_queue_.empty())
             return;
 
+        if (packet_queue_.front()->flags & AVFrameFlag::kFlush) return;
         packet = packet_queue_.front();
         packet_queue_.pop_front();
     }
 
     std::lock_guard<std::mutex> lock(codec_context_mutex_);
-    if (packet->av_packet_ptr && avcodec_send_packet(codec_ctx_ptr_, packet->av_packet_ptr) < 0) {
+    if (!codec_ctx_ptr_ || avcodec_send_packet(codec_ctx_ptr_, packet->av_packet_ptr) < 0) {
         LOGE(kVideoDecoderTag, "Error sending video packet for decoding.");
         return;
     }
@@ -305,6 +309,8 @@ void VideoDecoder::Impl::DecodeAVPacket() {
             return;
         }
 
+        if (frame->pts != AV_NOPTS_VALUE && frame->pts < discard_before_pts_) continue;
+        discard_before_pts_ = AV_NOPTS_VALUE;
         // GPU 解码帧：直接把 CUDA 硬件帧交给管线，由 CUDA-GL 互操作完成转换与上屏，
         // 避免 av_hw_frame_transfer_data(GPU→CPU) + sws_scale(CPU) + glTexImage2D(CPU→GPU) 往返拷贝。
         if (frame->format == AV_PIX_FMT_CUDA && frame->hw_frames_ctx) {
@@ -396,6 +402,12 @@ void VideoDecoder::Impl::DecodeAVPacket() {
     }
 
     av_frame_free(&frame);
+    if (packet->flags & AVFrameFlag::kEOS) {
+        auto end = std::make_shared<VideoFrameData>();
+        end->flags = AVFrameFlag::kEOS;
+        std::lock_guard<std::recursive_mutex> listener_lock(listener_mutex_);
+        if (listener_ptr_) listener_ptr_->OnNotifyVideoFrame(end);
+    }
 }
 
 void VideoDecoder::Impl::ReleaseVideoPipelineResource() {

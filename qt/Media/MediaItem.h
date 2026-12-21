@@ -14,6 +14,7 @@ enum class MediaType {
 struct MediaItem {
     MediaType type{MediaType::kVideo};
     QString path;
+    bool is_hls{false};
     int page_count{1};    ///< PDF 页数；图片/视频恒为 1
     float duration{0.0f}; ///< 总时长（秒）：图片=3，PDF=pageCount*3，视频=文件时长（未知时为 0）
 

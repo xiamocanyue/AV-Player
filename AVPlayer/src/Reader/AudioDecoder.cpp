@@ -53,6 +53,7 @@ private:
     AVCodecContext* codec_ctx_ptr_{nullptr};  // 解码器上下文
     SwrContext* swr_ctx_ptr_{nullptr};        // 重采样上下文
     AVRational time_base_{AVRational{1, 1}};
+    int64_t discard_before_pts_{AV_NOPTS_VALUE};
 
     // AVPacket 队列
     std::list<std::shared_ptr<AVPacketData>> packet_queue_;
@@ -96,6 +97,7 @@ void AudioDecoder::Impl::SetStream(AVStream* stream) {
         packet_queue_.clear();
     }
     pipeline_resource_count_ = kPipelineResourceCount;
+    discard_before_pts_ = AV_NOPTS_VALUE;
     std::lock_guard<std::mutex> lock(codec_context_mutex_);
     CleanupContext();
 
@@ -202,6 +204,7 @@ void AudioDecoder::Impl::CheckFlushPacket() {
     auto packet = packet_queue_.front();
     if (packet->flags & AVFrameFlag::kFlush) {
         packet_queue_.pop_front();
+        discard_before_pts_ = packet->discard_before_pts;
         if (codec_ctx_ptr_) avcodec_flush_buffers(codec_ctx_ptr_);
 
         auto audioSamples = std::make_shared<AudioSampleData>();
@@ -217,11 +220,12 @@ void AudioDecoder::Impl::DecodeAVPacket() {
         std::lock_guard<std::mutex> lock(packet_queue_mutex_);
         if (packet_queue_.empty()) return;
 
+        if (packet_queue_.front()->flags & AVFrameFlag::kFlush) return;
         packet = packet_queue_.front();
         packet_queue_.pop_front();
     }
 
-    if (packet->av_packet_ptr && avcodec_send_packet(codec_ctx_ptr_, packet->av_packet_ptr) < 0) {
+    if (!codec_ctx_ptr_ || !swr_ctx_ptr_ || avcodec_send_packet(codec_ctx_ptr_, packet->av_packet_ptr) < 0) {
         LOGE(kAudioDecoderTag, "Error sending audio packet for decoding.");
         return;
     }
@@ -232,6 +236,8 @@ void AudioDecoder::Impl::DecodeAVPacket() {
         return;
     }
     while (avcodec_receive_frame(codec_ctx_ptr_, frame) >= 0) {
+        if (frame->pts != AV_NOPTS_VALUE && frame->pts < discard_before_pts_) continue;
+        discard_before_pts_ = AV_NOPTS_VALUE;
         int dst_nb_samples =
             av_rescale_rnd(swr_get_delay(swr_ctx_ptr_, codec_ctx_ptr_->sample_rate) + frame->nb_samples,
                            target_sample_rate_, codec_ctx_ptr_->sample_rate, AV_ROUND_UP);
@@ -253,7 +259,9 @@ void AudioDecoder::Impl::DecodeAVPacket() {
         samples->duration = frame->pkt_duration;
         samples->timebase_num = time_base_.num;
         samples->timebase_den = time_base_.den;
-        samples->pcm_data.assign((int16_t*)buffer, (int16_t*)(buffer + buffer_size));
+        // 例如 48 kHz 的 HLS 音轨重采样后，实际输出可能小于缓冲区容量。
+        const auto* pcm = reinterpret_cast<const int16_t*>(buffer);
+        samples->pcm_data.assign(pcm, pcm + ret * target_channels_);
         samples->release_callback_ptr = pipeline_release_callback_ptr_;
         av_free(buffer);
 
@@ -263,6 +271,12 @@ void AudioDecoder::Impl::DecodeAVPacket() {
     }
 
     av_frame_free(&frame);
+    if (packet->flags & AVFrameFlag::kEOS) {
+        auto end = std::make_shared<AudioSampleData>();
+        end->flags = AVFrameFlag::kEOS;
+        std::lock_guard<std::mutex> listener_lock(listener_mutex_);
+        if (listener_ptr_) listener_ptr_->OnNotifyAudioSamples(end);
+    }
 }
 
 

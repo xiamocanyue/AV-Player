@@ -28,7 +28,7 @@ public:
 
     void SetPlaybackListener(std::shared_ptr<PlaybackListener> listener) override;
 
-    bool Open(std::string& filePath) override;
+    bool Open(std::string& filePath, std::shared_ptr<HlsRequest> hls = {}) override;
     void Play() override;
     void Pause() override;
     void Stop() override;
@@ -101,6 +101,7 @@ private:
     // 用于执行需要GL环境的操作，例如销毁纹理等
     std::shared_ptr<TaskPool> task_pool_;
 
+    std::atomic<bool> hls_video_{false};
     std::atomic<bool> is_playing_{false};
     std::atomic<bool> is_recording_{false};
     std::atomic<bool> is_use_gpu_{false};  // 是否使用 GPU 编解码（默认 false）

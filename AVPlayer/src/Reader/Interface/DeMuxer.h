@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include "HlsRequest.h"
 #include "Define/AVPacketData.h"
 
 struct AVStream;
@@ -27,7 +28,7 @@ struct DeMuxer {
 
     virtual void SetListener(Listener* listener) = 0;
 
-    virtual bool Open(const std::string& url) = 0;
+    virtual bool Open(const std::string& url, std::shared_ptr<HlsRequest> hls = {}) = 0;
     virtual void Start() = 0;
     virtual void Pause() = 0;
     virtual void SeekTo(float position) = 0;

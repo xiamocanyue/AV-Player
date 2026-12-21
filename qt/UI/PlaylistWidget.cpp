@@ -3,6 +3,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QUrl>
 #include <QVBoxLayout>
 
 PlaylistWidget::PlaylistWidget(QWidget *parent) : QWidget(parent) {
@@ -24,6 +27,23 @@ PlaylistWidget::PlaylistWidget(QWidget *parent) : QWidget(parent) {
     connect(play_btn_, &QPushButton::clicked, this, &PlaylistWidget::onPlay);
     connect(list_widget_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) { onPlay(); });
 
+    auto *hls = new QPushButton(QStringLiteral("打开 HLS 点播"), this);
+    connect(hls, &QPushButton::clicked, this, [this]() {
+        if (!playlist_ptr_) return;
+        bool ok = false;
+        const auto url = QInputDialog::getText(this, QStringLiteral("打开 HLS 点播"),
+            QStringLiteral("输入 HTTP 或 HTTPS 的 .m3u8 地址\\n带查询参数的地址仅本次使用"),
+            QLineEdit::Normal, {}, &ok);
+        if (!ok) return;
+        if (!playlist_ptr_->addHls(url)) {
+            QMessageBox::warning(this, QStringLiteral("无效地址"),
+                QStringLiteral("请输入有效的点播地址，例如 https://example.com/video/index.m3u8"));
+            return;
+        }
+        setCurrentIndex(playlist_ptr_->count() - 1);
+        onPlay();
+    });
+
     auto *btnRow1 = new QHBoxLayout();
     btnRow1->addWidget(add_file_btn_);
     btnRow1->addWidget(add_folder_btn_);
@@ -37,6 +57,7 @@ PlaylistWidget::PlaylistWidget(QWidget *parent) : QWidget(parent) {
     auto *vbox = new QVBoxLayout(this);
     vbox->setContentsMargins(4, 4, 4, 4);
     vbox->addWidget(list_widget_, 1);
+    vbox->addWidget(hls);
     vbox->addLayout(btnRow1);
     vbox->addLayout(btnRow2);
 }
@@ -56,6 +77,11 @@ void PlaylistWidget::refresh() {
         return;
     for (int i = 0; i < playlist_ptr_->count(); ++i) {
         const auto &item = playlist_ptr_->at(i);
+        if (item.is_hls) {
+            const QUrl url(item.path);
+            list_widget_->addItem(QStringLiteral("[HLS] %1 / %2").arg(url.host(), url.fileName()));
+            continue;
+        }
         QString label =
             QStringLiteral("[%1] %2").arg(AV::MediaItem::TypeName(item.type)).arg(QFileInfo(item.path).fileName());
         if (item.type == AV::MediaType::kPdf)

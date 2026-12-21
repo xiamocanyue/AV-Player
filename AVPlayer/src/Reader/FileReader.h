@@ -5,6 +5,7 @@
 
 namespace AV {
 
+struct HlsRequest;
 struct AudioSampleData;
 struct VideoFrameData;
 
@@ -24,7 +25,7 @@ public:
 
     void SetListener(Listener* listener);
 
-    bool Open(std::string& filePath);
+    bool Open(std::string& filePath, std::shared_ptr<HlsRequest> hls = {});
     void Start();
     void Pause();
     void SeekTo(float progress);

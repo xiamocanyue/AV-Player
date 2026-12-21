@@ -15,29 +15,25 @@ namespace AV {
 /// 监听播放器 EOF，用于视频播放结束后自动切换到下一条。
 class MediaController::EofListener : public AV::PlaybackListener {
 public:
-    explicit EofListener(MediaController *owner) : media_controller_(owner) {}
+    explicit EofListener(MediaController *owner) : generation_(owner->generation_), owner_(owner) {}
     void NotifyPlaybackStarted() override {}
     void NotifyPlaybackTimeChanged(float timeStamp, float duration) override {
-        if (media_controller_)
-            emit media_controller_->progressChanged(timeStamp, duration);
+        QMetaObject::invokeMethod(owner_, [owner = owner_, id = generation_, timeStamp, duration]() {
+            if (owner->generation_ == id && owner->isPlaying())
+                emit owner->progressChanged(timeStamp, duration);
+        }, Qt::QueuedConnection);
     }
     void NotifyPlaybackPaused() override {}
     void NotifyPlaybackEOF() override {
-        // 仅在正常播放中且非切换媒体时才切到下一条；
-        // 用户主动停止(is_playing_=false)或正在切源(is_busy_=true)时忽略。
-        if (media_controller_ && media_controller_->isPlaying() && !media_controller_->isBusy()) {
-            QMetaObject::invokeMethod(
-                media_controller_,
-                [owner = media_controller_]() {
-                    if (owner->isPlaying() && !owner->isBusy())
-                        owner->playNext();
-                },
-                Qt::QueuedConnection);
-        }
+        QMetaObject::invokeMethod(owner_, [owner = owner_, id = generation_]() {
+            if (owner->generation_ == id && owner->isPlaying() && !owner->isBusy())
+                owner->playNext();
+        }, Qt::QueuedConnection);
     }
 
 private:
-    MediaController *media_controller_{nullptr};
+    quint64 generation_;
+    MediaController *owner_;
 };
 
 MediaController::MediaController(std::shared_ptr<AV::Player> player, std::shared_ptr<AV::VideoDisplay> display,
@@ -46,20 +42,16 @@ MediaController::MediaController(std::shared_ptr<AV::Player> player, std::shared
     slide_timer_ = new QTimer(this);
     slide_timer_->setInterval(100);
     connect(slide_timer_, &QTimer::timeout, this, &MediaController::onSlideTick);
-
-    eof_listener_ptr_ = std::make_shared<EofListener>(this);
-    if (player_ptr_)
-        player_ptr_->SetPlaybackListener(eof_listener_ptr_);
 }
 
-MediaController::~MediaController() { stop(); }
+MediaController::~MediaController() {
+    stop();
+    if (player_ptr_) player_ptr_->SetPlaybackListener(nullptr);
+}
 
 void MediaController::setPlaylist(std::shared_ptr<MediaPlaylist> playlist) { play_list_ = std::move(playlist); }
 
 void MediaController::play(int index) {
-    // 防重入：若上一次 playVideo 尚未完成，先等待其结束
-    if (is_busy_)
-        return;
     playItem(index);
 }
 
@@ -69,6 +61,7 @@ void MediaController::playItem(int index) {
         emit playlistFinished();
         return;
     }
+    stop();
     current_index_ = index;
     is_playing_ = true;
     is_pause_ = false;
@@ -76,7 +69,7 @@ void MediaController::playItem(int index) {
 
     const MediaItem &item = play_list_->at(index);
     LOGI(kMediaTag, "playItem index=%d type=%d path=%s", index, static_cast<int>(item.type),
-         item.path.toUtf8().constData());
+         item.is_hls ? "HLS" : item.path.toUtf8().constData());
     switch (item.type) {
     case MediaType::kVideo:
         playVideo(item);
@@ -96,10 +89,13 @@ void MediaController::playVideo(const MediaItem &item) {
         playNext();
         return;
     }
-    // 防重入：标记 busy，Stop→Open→Play 期间忽略新的 play 请求
     is_busy_ = true;
-    // 切换到新视频前先停止上一条的播放状态，保证 demuxer / 解码器干净重启
-    player_ptr_->Stop();
+    eof_listener_ptr_ = std::make_shared<EofListener>(this);
+    player_ptr_->SetPlaybackListener(eof_listener_ptr_);
+    if (item.is_hls) {
+        openHls(item.path);
+        return;
+    }
     std::string path = item.path.toStdString();
     bool ok = player_ptr_->Open(path);
     LOGI(kMediaTag, "playVideo Open=%d path=%s", ok ? 1 : 0, path.c_str());
@@ -114,9 +110,39 @@ void MediaController::playVideo(const MediaItem &item) {
     is_busy_ = false;
 }
 
+void MediaController::openHls(const QString &url) {
+    emit hlsStatusChanged(QStringLiteral("正在打开 HLS 点播…"));
+    const auto id = generation_;
+    hls_request_ = std::make_shared<HlsRequest>();
+    hls_request_->onReadError = [this, id]() {
+        QMetaObject::invokeMethod(this, [this, id]() {
+            if (id == generation_) failHls(QStringLiteral("HLS 读取或跳转失败，请检查网络后重试"));
+        }, Qt::QueuedConnection);
+    };
+    // 打开和探测可能阻塞。只在 GUI 线程启动音频设备、更新控件。
+    open_thread_ = std::thread([this, id, request = hls_request_, path = url.toStdString()]() mutable {
+        const bool ok = player_ptr_->Open(path, request);
+        QMetaObject::invokeMethod(this, [this, id, ok]() {
+            if (id != generation_) return;
+            open_thread_.join();
+            if (!ok) {
+                failHls(QStringLiteral("无法打开 HLS 点播，请检查地址和网络。仅支持有时长的视频点播清单"));
+                return;
+            }
+            is_busy_ = false;
+            emit hlsStatusChanged(QStringLiteral("HLS 点播"));
+            player_ptr_->Play();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MediaController::failHls(const QString &message) {
+    stop();
+    emit playlistFinished();
+    emit hlsStatusChanged(message);
+}
+
 void MediaController::playImage(const MediaItem &item) {
-    if (player_ptr_)
-        player_ptr_->Stop();
     QImage img(item.path);
     if (img.isNull()) {
         LOGE(kMediaTag, "Failed to load image: %s", item.path.toUtf8().constData());
@@ -128,8 +154,6 @@ void MediaController::playImage(const MediaItem &item) {
 }
 
 void MediaController::playPdf(const MediaItem &item) {
-    if (player_ptr_)
-        player_ptr_->Stop();
     pdf_document_ = std::make_unique<QPdfDocument>();
     auto status = pdf_document_->load(item.path);
     if (status != QPdfDocument::Error::None) {
@@ -255,10 +279,11 @@ void MediaController::playNext() {
 }
 
 void MediaController::pause() {
-    if (!is_playing_)
+    if (!is_playing_ || is_busy_)
         return;
     is_pause_ = true;
-    if (player_ptr_ && play_list_ && play_list_->at(current_index_).type == MediaType::kVideo) {
+    if (player_ptr_ && play_list_ && current_index_ >= 0 && current_index_ < play_list_->count() &&
+        play_list_->at(current_index_).type == MediaType::kVideo) {
         player_ptr_->Pause();
     } else {
         slide_timer_->stop();
@@ -269,7 +294,8 @@ void MediaController::resume() {
     if (!is_playing_ || !is_pause_)
         return;
     is_pause_ = false;
-    if (player_ptr_ && play_list_ && play_list_->at(current_index_).type == MediaType::kVideo) {
+    if (player_ptr_ && play_list_ && current_index_ >= 0 && current_index_ < play_list_->count() &&
+        play_list_->at(current_index_).type == MediaType::kVideo) {
         player_ptr_->Play();
     } else {
         slide_timer_->start();
@@ -277,10 +303,15 @@ void MediaController::resume() {
 }
 
 void MediaController::stop() {
+    ++generation_;
+    if (hls_request_) hls_request_->cancelled = true;
+    if (open_thread_.joinable()) open_thread_.join();
+    hls_request_.reset();
     // 先标记已停止，确保 Stop 过程中触发的 EOF 回调不会再启动下一条
     is_playing_ = false;
     is_pause_ = false;
     is_busy_ = false;
+    emit hlsStatusChanged({});
     endSlide();
     if (player_ptr_)
         player_ptr_->Stop();

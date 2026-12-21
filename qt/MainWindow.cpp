@@ -51,6 +51,10 @@ MainWindow::MainWindow() : QWidget() {
     });
     vbox->addWidget(progress_slider_);
 
+    auto *status = new QLabel(this);
+    status->hide();
+    vbox->addWidget(status);
+
     // 播放控件
     controller_widget_ = new ControllerWidget(this, player_ptr_);
     vbox->addWidget(controller_widget_);
@@ -61,6 +65,12 @@ MainWindow::MainWindow() : QWidget() {
     controller_ptr_->setPlaylist(playlist_ptr_);
     controller_widget_->setMediaController(controller_ptr_.get());
 
+    connect(controller_ptr_.get(), &AV::MediaController::hlsStatusChanged, status, [this, status](const QString &text) {
+        status->setText(text);
+        status->setVisible(!text.isEmpty());
+        progress_slider_->setEnabled(!controller_ptr_->isBusy() || text.isEmpty());
+        progress_slider_->setValue(0);
+    });
     connect(play_list_widget_, &PlaylistWidget::playRequested, this, &MainWindow::onPlaylistPlayRequested);
     connect(controller_ptr_.get(), &AV::MediaController::currentItemChanged, this,
             &MainWindow::onControllerCurrentChanged);
@@ -70,7 +80,10 @@ MainWindow::MainWindow() : QWidget() {
     connect(playlist_ptr_.get(), &AV::MediaPlaylist::changed, this, &MainWindow::onPlaylistChanged);
 
     // 启动后自动播放第一个条目，便于验证视频/图片/PDF 切换
-    QTimer::singleShot(1200, this, [this]() { onPlaylistPlayRequested(0); });
+    QTimer::singleShot(1200, this, [this]() {
+        if (controller_ptr_->currentIndex() < 0 && playlist_ptr_->count() > 0 && !playlist_ptr_->at(0).is_hls)
+            onPlaylistPlayRequested(0);
+    });
 
     setMinimumWidth(1280);
     setMinimumHeight(720);
@@ -100,7 +113,8 @@ void MainWindow::onSliderMoved(int value) {
     // 仅视频支持 seek；图片/PDF 的进度由定时器驱动，不可拖动
     if (controller_ptr_ && playlist_ptr_) {
         int idx = controller_ptr_->currentIndex();
-        if (idx >= 0 && playlist_ptr_->at(idx).type == AV::MediaType::kVideo) {
+        if (!controller_ptr_->isBusy() && controller_ptr_->isPlaying() && idx >= 0 && idx < playlist_ptr_->count() &&
+            playlist_ptr_->at(idx).type == AV::MediaType::kVideo) {
             player_ptr_->SeekTo(static_cast<float>(value) / 1000);
         }
     }

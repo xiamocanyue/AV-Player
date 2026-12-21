@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <condition_variable>
 #include <thread>
@@ -23,7 +24,7 @@ public:
 
     void SetListener(DeMuxer::Listener* listener) override;
 
-    bool Open(const std::string& url) override;
+    bool Open(const std::string& url, std::shared_ptr<HlsRequest> hls = {}) override;
     void Start() override;
     void Pause() override;
     void SeekTo(float progress) override;
@@ -33,7 +34,10 @@ public:
 
 private:
     void WorkTask();
-    void ProcessSeek();
+    void ProcessSeek(float progress);
+    static int Interrupt(void* opaque);
+    void ResetDeadline();
+    bool SeekHls();
     bool ReadAndSendPacket();
 
     void ReleaseAudioPipelineResource();
@@ -54,7 +58,7 @@ private:
     std::shared_ptr<std::thread> work_thread_ptr_;
     std::atomic<bool> is_pause_{true};
     std::atomic<bool> is_abort_{false};
-    std::atomic<bool> is_seek_{false};
+    std::atomic<float> seek_progress_{-1.0f};
     SyncNotify sync_notify_;
 
     AVFormatContext* format_ctx_ptr_{nullptr};
@@ -62,7 +66,12 @@ private:
     StreamInfo audio_stream_;
     StreamInfo video_stream_;
 
-    float seek_progress_{-1.0f};
+    int64_t first_dts_us_{AV_NOPTS_VALUE};
+    int64_t seek_target_us_{AV_NOPTS_VALUE};
+    int64_t preroll_us_{0};
+    std::atomic<float> duration_{0.0f};
+    std::shared_ptr<HlsRequest> hls_;
+    std::chrono::steady_clock::time_point deadline_;
 
 };
 

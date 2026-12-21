@@ -103,11 +103,12 @@ void PlayerImpl::SetPlaybackListener(std::shared_ptr<PlaybackListener> listener)
     playback_listener_ptr_ = listener;
 }
 
-bool PlayerImpl::Open(std::string& filePath) {
+bool PlayerImpl::Open(std::string& filePath, std::shared_ptr<HlsRequest> hls) {
     if (!file_reader_) return false;
     file_reader_->SetUseGpu(is_use_gpu_);
     is_eof_notify_ = false;
-    return file_reader_->Open(filePath);
+    hls_video_ = static_cast<bool>(hls);
+    return file_reader_->Open(filePath, std::move(hls));
 }
 
 void PlayerImpl::Play() {
@@ -244,6 +245,7 @@ void PlayerImpl::OnAudioPipelineNotifyAudioSamples(std::shared_ptr<AudioSampleDa
         if (file_writer_) file_writer_->NotifyAudioSamples(audioSamples);
     }
 
+    if (hls_video_) return; // HLS 进度按实际送显的视频帧更新，兼容无音轨视频。
     std::lock_guard<std::mutex> lock(playback_listener_mutex_);
     if (playback_listener_ptr_) {
         double currentTime = audioSamples->GetTimeStampSec();
@@ -257,7 +259,7 @@ void PlayerImpl::OnAudioPipelineNotifyAudioSamples(std::shared_ptr<AudioSampleDa
 }
 
 void PlayerImpl::OnAudioPipelineNotifyFinished() {
-    NotifyEofOnce();
+    if (!hls_video_) NotifyEofOnce();
 
     std::lock_guard<std::mutex> lock(file_writer_mutex_);
     if (file_writer_) file_writer_->NotifyAudioFinished();
@@ -275,6 +277,11 @@ void PlayerImpl::OnVideoPipelineNotifyVideoFrame(std::shared_ptr<VideoFrameData>
         for (const auto& display : displays_set_) {
             display->Render(videoFrame, VideoDisplay::EContentMode::kScaleAspectFit);
         }
+    }
+    if (hls_video_) {
+        std::lock_guard<std::mutex> lock(playback_listener_mutex_);
+        if (playback_listener_ptr_)
+            playback_listener_ptr_->NotifyPlaybackTimeChanged(videoFrame->GetTimeStamp(), file_reader_->GetDuration());
     }
     std::lock_guard<std::mutex> lock(file_writer_mutex_);
     if (file_writer_) file_writer_->NotifyVideoFrame(videoFrame);

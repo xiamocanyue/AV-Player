@@ -15,6 +15,7 @@ struct AVPacket;
 namespace AV {
 
 struct AVPacketData {
+    int64_t discard_before_pts{AV_NOPTS_VALUE}; // Seek 的 Flush 包携带对应流的预解码截止点
     int flags{0};              //标志位
     struct AVPacket* av_packet_ptr{nullptr};  //指向FFmpeg的AVPacket指针
     AVRational time_base{0, 0};   //时间基，表示每一个刻度的长度，是一个分数，num分子，den分母
